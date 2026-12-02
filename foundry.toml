@@ -16,3 +16,11 @@ via_ir = true
 
 # CI (.github/workflows/test.yml) runs with FOUNDRY_PROFILE=ci: the default settings
 [profile.ci]
+
+# The long fuzzing campaign, FOUNDRY_PROFILE=deep forge test: 20,000 runs per fuzz test and 2,000 runs of 200 calls
+# (400,000 calls) per invariant, everything else as the default profile. The invariants that set their runs and
+# depth inline (forge-config: default.invariant.*) repeat these values as deep.invariant.* lines: forge applies a
+# default.* inline setting under every profile that has no inline setting of its own.
+[profile.deep]
+fuzz = { runs = 20_000 }
+invariant = { runs = 2_000, depth = 200 }

@@ -344,6 +344,8 @@ contract VaultDifferentialTest is Test {
     /// the vault pool and UniswapV2Pair stay identical: amounts, shares, reserves, TWAP
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_parity() public view {
         assertEq(h.failure(), "");
     }
@@ -351,6 +353,8 @@ contract VaultDifferentialTest is Test {
     /// every token the vault holds belongs to an actor, a reserve, or was donated (and is stuck)
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_solvency() public view {
         HuffSwapVault v = h.vault();
         (uint112 r0, uint112 r1,) = v.pools(h.pid());
@@ -361,6 +365,8 @@ contract VaultDifferentialTest is Test {
     /// sum of share balances == totalSupply (actors and the locked MINIMUM_LIQUIDITY are every holder)
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_sharesSumToSupply() public view {
         HuffSwapVault v = h.vault();
         uint256 id = uint256(h.pid());

@@ -398,6 +398,8 @@ contract VaultEquivalenceInvariant is Test {
     /// same success, return or revert data and vault logs for every action
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_everyActionAgrees() public view {
         assertEq(h.failure(), "");
     }
@@ -405,6 +407,8 @@ contract VaultEquivalenceInvariant is Test {
     /// balances (actors and address(0)), allowances, operators, pools, oracles and supplies agree
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_everyViewAgrees() public view {
         uint256[] memory ids = h.ids();
         address[4] memory holders = [h.actors(0), h.actors(1), h.actors(2), address(0)];
@@ -445,6 +449,8 @@ contract VaultEquivalenceInvariant is Test {
     /// each vault holds exactly what it owes: internal balances, reserves, plus what was donated to it
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
+    /// forge-config: deep.invariant.runs = 2000
+    /// forge-config: deep.invariant.depth = 200
     function invariant_bothVaultsExactlySolvent() public view {
         _solvent(sol);
         _solvent(huff);
