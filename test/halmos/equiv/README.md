@@ -10,7 +10,7 @@ relational inductive step (a product program).
 **Not run on this bytecode.** The harness has 281 `check_` functions and two mutation checks (`mut_*`, which must
 fail). It was written and partly run in huffswap-v2-core, against:
 
-- the Huff vault of commit `a03f141` of huffswap-v2-core (not on a published branch), 12,869 bytes of initcode.
+- the Huff vault of commit `a03f141` of huffswap-v2-core (branch `feat/vault-huff`), 12,869 bytes of initcode.
   The Huff code changed after it, among other things so that a static call halts like the Solidity modifier, and
   later transfer, transferFrom, approve and setOperator lost their lock (in both vaults); the pinned initcode is
   now 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor);
