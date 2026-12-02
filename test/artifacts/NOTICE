@@ -18,4 +18,22 @@ UniswapV2Pair.json
   changes    abi, evm (bytecode and deployedBytecode), interface and metadata are unmodified. The file drops the
              top-level "bytecode" key, a copy of evm.bytecode.object that forge's deployCode and vm.getCode
              reject as a duplicate field, and is indented with 4 spaces instead of 2.
-  used by    test/invariant/VaultDifferential.t.sol
+  used by    test/invariant/VaultDifferential.t.sol, test/vault/Vault.gas.t.sol
+
+UniswapV2Factory.json
+  package    @uniswap/v2-core 1.0.1, build/UniswapV2Factory.json
+  tarball    https://registry.npmjs.org/@uniswap/v2-core/-/v2-core-1.0.1.tgz
+  integrity  sha512-MtybtkUPSyysqLY2U210NBDeCHX+ltHt3oADGdjqoThZaFRDKwM6k1Nb3F0A3hk5hwuQvytFWhrWHOEq6nVJ8Q==
+  upstream   https://github.com/Uniswap/uniswap-v2-core (npm gitHead 4dd59067c76dea4a0e8e4bfdda41877a6b16dedc)
+  license    GPL-3.0-or-later
+  changes    none: byte-identical to the file in the package
+  used by    test/vault/Vault.gas.t.sol
+
+UniswapV2Router02.json
+  package    @uniswap/v2-periphery 1.1.0-beta.0, build/UniswapV2Router02.json
+  tarball    https://registry.npmjs.org/@uniswap/v2-periphery/-/v2-periphery-1.1.0-beta.0.tgz
+  integrity  sha512-6dkwAMKza8nzqYiXEr2D86dgW3TTavUvCR0w2Tu33bAbM8Ah43LKAzH7oKKPRT5VJQaMi1jtkGs1E8JPor1n5g==
+  upstream   https://github.com/Uniswap/uniswap-v2-periphery (the registry records no gitHead for this version)
+  license    GPL-3.0-or-later
+  changes    none: byte-identical to the file in the package
+  used by    test/vault/Vault.gas.t.sol
