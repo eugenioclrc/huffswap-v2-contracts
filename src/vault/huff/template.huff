@@ -175,8 +175,8 @@
 
 // ---- Reentrancy
 
-/// Reentrancy guard of a function that makes no external call (transfer, transferFrom, approve, setOperator,
-/// addLiquidityInternal, removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
+/// Reentrancy guard of a pool function that makes no external call (addLiquidityInternal,
+/// removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
 /// refuses to start inside another locked call (Reentrancy() = 0xab143c06, like LOCK) and never holds the lock.
 /// Setting and clearing the transient lock around it would be invisible: no other code runs in between, and the
 /// slot ends at 0 either way. The write of 0 back is not for the value: the reference's nonReentrant always

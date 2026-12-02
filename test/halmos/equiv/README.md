@@ -11,8 +11,9 @@ relational inductive step (a product program).
 fail). It was written and partly run in huffswap-v2-core, against:
 
 - the Huff vault of commit `a03f141` of huffswap-v2-core (not on a published branch), 12,869 bytes of initcode.
-  The Huff code changed after it, among other things so that a static call halts like the Solidity modifier; the
-  pinned initcode is now 12,882 bytes (the 12,872-byte runtime plus a 10-byte constructor);
+  The Huff code changed after it, among other things so that a static call halts like the Solidity modifier, and
+  later transfer, transferFrom, approve and setOperator lost their lock (in both vaults); the pinned initcode is
+  now 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor);
 - a Solidity reference compiled without the optimizer (that repository's `foundry.toml` did not enable it at that
   commit). This repository compiles it with the optimizer at 1,000,000 runs.
 
@@ -73,7 +74,7 @@ equality is covered by the concrete and fuzz equivalence tests (`test/vault/Huff
 | `run-remote.sh` | runs halmos on the host named by `FV_HOST`, through `halmos-run.sh` |
 | `halmos-run.sh` | the resource-capped runner that `run-remote.sh` starts on the host |
 
-Pinned bytecode: 12,882 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
+Pinned bytecode: 12,790 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
 repository it was generated from. After changing the Huff sources, run `test/halmos/equiv/gen-bytecode.sh`, then
 `forge test --match-path test/halmos/equiv/VaultBytecode.t.sol`.
 
@@ -143,7 +144,7 @@ API (all `internal`):
   - the same token-side effects;
   - R on every universe key, plus I3-I6 on the way;
   - I1/I2 for every pool whose words changed;
-  - both vaults unlocked: `transfer(address(0),0,0)` must revert `InvalidReceiver()` on both.
+  - both vaults unlocked: `swapInternal([], 0, 0, type(uint256).max)` must revert `InvalidPath()` on both.
 
   It returns the reference outcome and leaves a consistent product state, so calls can be chained (each one costs
   a full step).

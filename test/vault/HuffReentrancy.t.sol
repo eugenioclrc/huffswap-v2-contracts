@@ -8,11 +8,14 @@ import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
 import {PushReentrantToken, ReentrantToken} from "./mocks.sol";
 
-/// Every mutating function, called from a token hook while the vault is mid-call, reverts with Reentrancy()
-/// on the Huff port exactly as on the reference. The hook runs during a pull (ReentrantToken.transferFrom,
+/// Every mutating function except the four ledger-only ones, called from a token hook while the vault is
+/// mid-call, reverts with Reentrancy() on the Huff port exactly as on the reference. transfer, transferFrom,
+/// approve and setOperator have no guard: from the hook they run as usual, with the same outcome on both. The hook runs during a pull (ReentrantToken.transferFrom,
 /// reached by deposit) or during a push (PushReentrantToken.transfer, reached by withdraw).
 contract HuffReentrancyTest is VaultEquivalence {
     uint256 constant FUNCTIONS = 14;
+    /// Functions 0..3 (transfer, transferFrom, approve, setOperator) are not guarded.
+    uint256 constant LEDGER_ONLY = 4;
     address alice = makeAddr("alice");
     address other = makeAddr("other");
 
@@ -97,19 +100,25 @@ contract HuffReentrancyTest is VaultEquivalence {
         (bool rH, bool okH, bytes memory eH) = viaPull ? _viaPull(huff, i) : _viaPush(huff, i);
         string memory tag = string.concat(_name(i), viaPull ? " via pull" : " via push");
         assertTrue(rS && rH, string.concat(tag, ": hook ran"));
+        if (i < LEDGER_ONLY) {
+            assertEq(okH, okS, string.concat(tag, ": success differs"));
+            assertEq(eH, eS, string.concat(tag, ": revert data differs"));
+            assertNotEq(bytes4(eS), VaultLedger.Reentrancy.selector, string.concat(tag, ": still guarded"));
+            return;
+        }
         assertFalse(okS, string.concat(tag, ": reference allowed reentry"));
         assertFalse(okH, string.concat(tag, ": huff allowed reentry"));
         assertEq(eH, eS, string.concat(tag, ": revert data differs"));
         assertEq(bytes4(eH), VaultLedger.Reentrancy.selector, string.concat(tag, ": not Reentrancy()"));
     }
 
-    function test_everyMutatingFunctionBlockedDuringPull() public {
+    function test_guardedFunctionsBlockedDuringPull() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             _check(true, i);
         }
     }
 
-    function test_everyMutatingFunctionBlockedDuringPush() public {
+    function test_guardedFunctionsBlockedDuringPush() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             _check(false, i);
         }

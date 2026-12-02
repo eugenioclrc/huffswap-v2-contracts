@@ -175,8 +175,8 @@
 
 // ---- Reentrancy
 
-/// Reentrancy guard of a function that makes no external call (transfer, transferFrom, approve, setOperator,
-/// addLiquidityInternal, removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
+/// Reentrancy guard of a pool function that makes no external call (addLiquidityInternal,
+/// removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
 /// refuses to start inside another locked call (Reentrancy() = 0xab143c06, like LOCK) and never holds the lock.
 /// Setting and clearing the transient lock around it would be invisible: no other code runs in between, and the
 /// slot ends at 0 either way. The write of 0 back is not for the value: the reference's nonReentrant always
@@ -415,7 +415,6 @@
     shr                         // [..., 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), gt(0x64, calldatasize()), shr(0xa0, spender)]
     or                          // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), or(shr(0xa0, spender), gt(0x64, calldatasize()))]
     REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller()]
-    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller()]
     ALLOWANCE_SLOT()            // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, ALLOWANCE_SLOT<>(caller(), spender, id)]
     sstore                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0]
     mstore                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0]
@@ -490,7 +489,6 @@
     or                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), or(lt(0x1, approved), shr(0xa0, spender))]
     or                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), or(or(lt(0x1, approved), shr(0xa0, spender)), gt(0x44, calldatasize()))]
     REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller()]
-    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller()]
     OPERATOR_SLOT()             // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, OPERATOR_SLOT<>(caller(), spender)]
     sstore                      // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0]
     mstore                      // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0]
@@ -528,7 +526,6 @@
     shr                         // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, gt(0x64, calldatasize()), shr(0xa0, receiver)]
     or                          // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, or(shr(0xa0, receiver), gt(0x64, calldatasize()))]
     REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver]
-    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver]
     _CHECK_RECEIVER()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller()]
     _DEBIT()                    // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver]
     _CREDIT()                   // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller()]
@@ -572,7 +569,6 @@
     shr                         // [..., 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), shr(0xa0, or(receiver, sender))]
     or                          // [..., 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, or(shr(0xa0, or(receiver, sender)), gt(0x84, calldatasize()))]
     REVERT_EMPTY_IF()           // [..., 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver]
-    CHECK_UNLOCKED()            // [..., 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver]
     _CHECK_RECEIVER()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender]
     AUTHORIZE()                 // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender]
     _DEBIT()                    // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver]

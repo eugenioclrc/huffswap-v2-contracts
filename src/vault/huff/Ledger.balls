@@ -31,7 +31,6 @@ extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)                     // src/
 extern PANIC_IF(code) stack(1, 0) writes(CONTROL_FLOW, MEMORY)           // template.huff
 extern LOCK() stack(0, 0) writes(CONTROL_FLOW, STORAGE)                  // src/libraries/ReentrancyGuard.huff
 extern UNLOCK() stack(0, 0) reads(CONTROL_FLOW) writes(STORAGE)          // src/libraries/ReentrancyGuard.huff
-extern CHECK_UNLOCKED() stack(0, 0) writes(CONTROL_FLOW, STORAGE)  // template.huff
 extern MIN() stack(2, 1) reads(CONTROL_FLOW)                             // src/libraries/SafeMath.huff
 extern ERC20_TRANSFER() stack(3, 0) writes(CONTROL_FLOW, MEMORY)         // src/libraries/SafeERC20.huff
 extern BALANCE_SLOT() stack(2, 1) writes(MEMORY)                         // Slots.balls
@@ -154,16 +153,16 @@ fn _EMIT_TRANSFER(sender, receiver, id, amount) {
 //
 // Each one starts with the checks Solidity's ABI decoder runs before the function body, folded into a single
 // REVERT_EMPTY_IF (empty revert data, like the decoder): calldata shorter than 4 + 32 bytes per argument,
-// an address argument with dirty upper bits, a bool above 1. Only then comes the reference's nonReentrant
-// modifier: LOCK / UNLOCK around the functions that call a token, and CHECK_UNLOCKED for the ones that make
-// no external call (template.huff explains why the check alone is equivalent there). Both revert
-// Reentrancy() = 0xab143c06 inside another locked call.
+// an address argument with dirty upper bits, a bool above 1. Only deposit and withdraw then take the
+// reference's nonReentrant (LOCK / UNLOCK around the token calls, Reentrancy() = 0xab143c06 inside another
+// locked call). transfer, transferFrom, approve and setOperator have no guard, like the reference: they make no
+// external call and touch neither pools nor totalSupply, so running inside a token hook is harmless.
 // ---------------------------------------------------------------------------------------------------------
 
 /// deposit(address token, uint256 amount) returns (uint256 received), selector 0x47e7ef24.
 /// Pulls amount of token from msg.sender, credits what arrived (see _PULL) to msg.sender's balance of id = token,
 /// emits Transfer(msg.sender, 0, msg.sender, token, received) and returns received. The lock is held during the
-/// token calls: a re-entering call to any function guarded by LOCK or CHECK_UNLOCKED reverts Reentrancy().
+/// token calls: a re-entering call to any guarded function reverts Reentrancy().
 fn DEPOSIT() -> () {
     token = calldataload(0x04)
     // the decoder's checks as one empty revert: short calldata, dirty address
@@ -206,7 +205,6 @@ fn TRANSFER() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0x64), shr(0xa0, receiver)))
     id = calldataload(0x24)
     amount = calldataload(0x44)
-    CHECK_UNLOCKED()
     _CHECK_RECEIVER(receiver)
     _DEBIT(caller(), id, amount)
     _CREDIT(receiver, id, amount)
@@ -228,7 +226,6 @@ fn TRANSFER_FROM() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0x84), shr(0xa0, or(sender, receiver))))
     id = calldataload(0x44)
     amount = calldataload(0x64)
-    CHECK_UNLOCKED()
     _CHECK_RECEIVER(receiver)
     AUTHORIZE(sender, id, amount)
     _DEBIT(sender, id, amount)
@@ -247,7 +244,6 @@ fn APPROVE() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0x64), shr(0xa0, spender)))
     id = calldataload(0x24)
     amount = calldataload(0x44)
-    CHECK_UNLOCKED()
     sstore(ALLOWANCE_SLOT(caller(), spender, id), amount)
     mstore(0x00, amount)
     log4(0x00, 0x20, APPROVAL_EVENT, caller(), spender, id)
@@ -264,7 +260,6 @@ fn SET_OPERATOR() -> () {
     approved = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty address, a bool above 1
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0x44), or(shr(0xa0, spender), gt(approved, 0x01))))
-    CHECK_UNLOCKED()
     sstore(OPERATOR_SLOT(caller(), spender), approved)
     mstore(0x00, approved)
     log3(0x00, 0x20, OPERATOR_SET_EVENT, caller(), spender)

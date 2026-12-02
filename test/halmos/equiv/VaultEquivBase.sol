@@ -577,17 +577,19 @@ abstract contract VaultEquivBase is Test, SymTest, EquivUniverse {
         assert(_and(!overflow, sum == supply));
     }
 
-    /// The transient lock is part of R: both vaults must be unlocked after the call. transfer(address(0), 0, 0)
-    /// reverts Reentrancy() while locked and InvalidReceiver() otherwise, and writes nothing.
+    /// The transient lock is part of R: both vaults must be unlocked after the call. swapInternal with an empty
+    /// path and no deadline reverts Reentrancy() while locked and InvalidPath() otherwise, and writes nothing.
+    /// (transfer is no probe: it has no lock.)
     function _assertUnlocked() internal {
-        bytes memory probe = abi.encodeCall(IVault.transfer, (address(0), uint256(0), uint256(0)));
+        bytes memory probe =
+            abi.encodeCall(IVault.swapInternal, (new address[](0), uint256(0), uint256(0), type(uint256).max));
         vm.prank(A);
         (bool okRef, bytes memory retRef) = refVault.call(probe);
         vm.prank(A);
         (bool okHuff, bytes memory retHuff) = huffVault.call(probe);
         assert(!okRef && !okHuff);
         _assertSameBytes(retRef, retHuff);
-        assert(keccak256(retRef) == keccak256(abi.encodeWithSelector(VaultLedger.InvalidReceiver.selector)));
+        assert(keccak256(retRef) == keccak256(abi.encodeWithSelector(HuffSwapVault.InvalidPath.selector)));
     }
 
     // ================================================================ reading the pre-state (to narrow a check)

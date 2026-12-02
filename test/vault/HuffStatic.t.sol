@@ -35,6 +35,9 @@ contract StaticReentrantToken is MockERC20 {
 /// halt at the same point for every mutating function, including the ones that make no external call.
 contract HuffStaticTest is VaultEquivalence {
     uint256 constant FUNCTIONS = 14;
+    /// Functions 0..3 (transfer, transferFrom, approve, setOperator) have no lock, so no TSTORE: in a static
+    /// frame they halt at their SSTORE or LOG, and a check that fails before it reverts with its custom error.
+    uint256 constant LEDGER_ONLY = 4;
     uint256 constant STATIC_GAS = 1_000_000;
     address alice = makeAddr("alice");
     address other = makeAddr("other");
@@ -126,6 +129,7 @@ contract HuffStaticTest is VaultEquivalence {
         assertEq(okH, okS, string.concat(tag, ": success differs"));
         assertEq(retH, retS, string.concat(tag, ": returndata differs"));
         assertFalse(okS, string.concat(tag, ": reference did not halt"));
+        if (i < LEDGER_ONLY && !good) return; // InvalidReceiver(), InsufficientPermission() or the decoder's revert
         assertEq(retS.length, 0, string.concat(tag, ": reference returned data"));
     }
 
@@ -149,8 +153,9 @@ contract HuffStaticTest is VaultEquivalence {
         }
     }
 
-    /// Lock held (inside a token hook of deposit) and the hook calls in a static frame: both revert Reentrancy()
-    /// before reaching the TSTORE, not with a halt.
+    /// Lock held (inside a token hook of deposit) and the hook calls in a static frame: the guarded functions
+    /// revert Reentrancy() before reaching the TSTORE, not with a halt. The ledger-only ones are not guarded and
+    /// fail the same way on both (the hook, as msg.sender, has no balance or permission, or the SSTORE halts).
     function _viaPull(HuffSwapVault v, uint256 i) internal returns (bool reentered, bool ok, bytes memory err) {
         StaticReentrantToken rt = new StaticReentrantToken();
         rt.initialize("R", "R", 18);
@@ -161,16 +166,20 @@ contract HuffStaticTest is VaultEquivalence {
         return (rt.reentered(), rt.reentrySucceeded(), rt.reentryError());
     }
 
-    function test_staticcallFromHookWhileLockedRevertsReentrancy() public {
+    function test_staticcallFromHookWhileLocked() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             (bool rS, bool okS, bytes memory eS) = _viaPull(sol, i);
             (bool rH, bool okH, bytes memory eH) = _viaPull(huff, i);
             string memory tag = _name(i);
             assertTrue(rS && rH, string.concat(tag, ": hook ran"));
-            assertFalse(okS, string.concat(tag, ": reference allowed reentry"));
-            assertFalse(okH, string.concat(tag, ": huff allowed reentry"));
+            assertFalse(okS, string.concat(tag, ": reference succeeded in a static frame"));
+            assertFalse(okH, string.concat(tag, ": huff succeeded in a static frame"));
             assertEq(eH, eS, string.concat(tag, ": revert data differs"));
-            assertEq(bytes4(eH), VaultLedger.Reentrancy.selector, string.concat(tag, ": not Reentrancy()"));
+            if (i < LEDGER_ONLY) {
+                assertNotEq(bytes4(eH), VaultLedger.Reentrancy.selector, string.concat(tag, ": still guarded"));
+            } else {
+                assertEq(bytes4(eH), VaultLedger.Reentrancy.selector, string.concat(tag, ": not Reentrancy()"));
+            }
         }
     }
 }

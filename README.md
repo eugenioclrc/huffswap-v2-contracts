@@ -24,7 +24,7 @@ One contract holds every token. Each pool is a storage record in it instead of a
   - Swaps, exact input along a path of tokens, with `amountOutMin` and a deadline: `swapExactIn` (wallet to wallet), `swapInternal` (internal to internal), `swapToInternal` (pulls the input, credits the output to the internal balance) and `swapFromInternal` (debits the internal balance, sends the output to `to`).
   - Liquidity, with router-style optimal amounts, mins and a deadline: `addLiquidity` / `removeLiquidity` use the caller's wallet (tokens pulled and sent); `addLiquidityInternal` / `removeLiquidityInternal` use the internal balance. All four take the two tokens sorted (`token0 < token1`, as in `poolId`, and `token0` not zero) and revert `UnsortedTokens` otherwise: Router02 sorts `tokenA` and `tokenB` itself, while the vault leaves the sorting to the caller.
 - **Events:** `Transfer` (ERC-6909) only for `deposit`, `withdraw`, `transfer`, `transferFrom`, LP share mints and burns, and the unpaired rest a wallet `addLiquidity` credits (see [Token support](#token-support)). Balance moves between a user and a pool (add, remove, swap) are carried by `Mint`, `Burn` and `Swap` instead. That saves two `Transfer` logs per `swapInternal` (the input debited from the caller's internal balance and the output credited to it), one per `swapToInternal` (the output credited) and one per `swapFromInternal` (the input debited); `swapExactIn` moves no internal balance, so it has none to save. `addLiquidityInternal` and `removeLiquidityInternal` save two each (the two token balances). An indexer must read `Mint`, `Burn` and `Swap` too.
-- **Reentrancy:** every function that writes takes a lock in transient storage.
+- **Reentrancy:** every function that writes takes a lock in transient storage, except the four that only touch the ledger (`transfer`, `transferFrom`, `approve`, `setOperator`): they make no external call and touch neither pools nor `totalSupply`, so running one from a token hook during a locked call is harmless. The pool functions with no external call (`addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal`) keep the check: one of them inside a wallet `addLiquidity`'s pull would change the reserves that call has already read.
 
 ## Provenance
 
@@ -144,9 +144,9 @@ A run also compiles the bench contracts and the mock tokens with its own setting
 
 In short:
 
-- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 8.2% to 8.3% on `swapInternal` (10.5% to 11.3% when the pool was already updated in the same block), 1.5% to 6.8% on the other functions that write, and 1.8% to 12.5% on the views. Against the default build it saves 10.8% to 10.9% on `swapInternal` (14.2% to 15.4% in the same block), 2.4% to 8.8% on the other functions that write, and 3.3% to 10.2% on the views.
-- **via-IR is the cheaper Solidity build on every function that writes except `withdraw`, and on four of the nine views.** On `withdraw`, `isOperator`, `totalSupply`, `pools`, `oracles` and `MINIMUM_LIQUIDITY` the default build is the cheaper one; against it the port saves 659 gas (2.5%) on `withdraw` and 97 to 417 gas (3.3% to 7.7%) on those views.
-- **The BALLS/Huff runtime is larger** than both Solidity builds: 12,872 bytes, against 11,741 (default) and 9,867 (via-IR).
+- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 8.2% to 8.3% on `swapInternal` (10.5% to 11.3% when the pool was already updated in the same block), 1.1% to 6.8% on the other functions that write, and 1.8% to 12.5% on the views. Against the default build it saves 10.8% to 10.9% on `swapInternal` (14.2% to 15.4% in the same block), 1.7% to 8.8% on the other functions that write, and 3.3% to 10.2% on the views.
+- **via-IR is the cheaper Solidity build on every function that writes except `withdraw` and `transferFrom`, and on four of the nine views.** On `withdraw`, `transferFrom`, `isOperator`, `totalSupply`, `pools`, `oracles` and `MINIMUM_LIQUIDITY` the default build is the cheaper one; against it the port saves 659 gas (2.5%) on `withdraw`, 1,422 gas (5.9%) on `transferFrom` and 97 to 417 gas (3.3% to 7.7%) on those views.
+- **The BALLS/Huff runtime is larger** than both Solidity builds: 12,780 bytes, against 11,286 (default) and 9,678 (via-IR).
 
 | Function | Solidity (default) | BALLS/Huff (default run) | Δ vs default | % | Solidity (via-IR) | BALLS/Huff (via-IR run) | Δ vs via-IR | % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -168,11 +168,11 @@ In short:
 | `removeLiquidityInternal` | 48,467 | 45,594 | 2,873 | 5.9% | 47,722 | 45,599 | 2,123 | 4.4% |
 | `deposit` | 30,921 | 30,135 | 786 | 2.5% | 30,228 | 29,728 | 500 | 1.7% |
 | `withdraw` | 26,851 | 26,192 | 659 | 2.5% | 26,774 | 25,997 | 777 | 2.9% |
-| `transfer` | 16,740 | 15,706 | 1,034 | 6.2% | 16,390 | 15,711 | 679 | 4.1% |
-| `transferFrom` (spends an allowance) | 24,719 | 23,097 | 1,622 | 6.6% | 24,713 | 23,102 | 1,611 | 6.5% |
-| `approve` (new allowance) | 28,039 | 27,368 | 671 | 2.4% | 27,792 | 27,373 | 419 | 1.5% |
-| `setOperator` (new operator) | 27,636 | 26,981 | 655 | 2.4% | 27,454 | 26,986 | 468 | 1.7% |
-| Runtime bytecode (bytes) | 11,741 | 12,872 | -1,131 | -9.6% | 9,867 | 12,872 | -3,005 | -30.5% |
+| `transfer` | 16,316 | 15,483 | 833 | 5.1% | 16,057 | 15,488 | 569 | 3.5% |
+| `transferFrom` (spends an allowance) | 24,296 | 22,874 | 1,422 | 5.9% | 24,371 | 22,879 | 1,492 | 6.1% |
+| `approve` (new allowance) | 27,625 | 27,145 | 480 | 1.7% | 27,456 | 27,150 | 306 | 1.1% |
+| `setOperator` (new operator) | 27,207 | 26,758 | 449 | 1.7% | 27,114 | 26,763 | 351 | 1.3% |
+| Runtime bytecode (bytes) | 11,286 | 12,780 | -1,494 | -13.2% | 9,678 | 12,780 | -3,102 | -32.1% |
 
 <details>
 <summary>View functions</summary>
@@ -256,7 +256,7 @@ The campaign has not been run in this repository. An earlier campaign ran `Vault
 
 ## Formal verification
 
-`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them; the tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 12,882 bytes of initcode: the 12,872-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
+`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them; the tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 12,790 bytes of initcode: the 12,780-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
 
 **Status: not run on this bytecode.** The harness has 281 `check_` functions and two mutation checks (`mut_*`) that must fail. It was written and partly run in huffswap-v2-core, against older bytecode (commit `a03f141`, not on a published branch: 12,869 bytes of initcode, before the last changes to the Huff vault) and a Solidity reference compiled without the optimizer. Those partial runs gave 57 PASS, 3 FAIL and 6 ERROR in total:
 
