@@ -1,0 +1,13 @@
+# Compiler files
+cache/
+out/
+.build-cache/
+
+# Local notes
+docs/superpowers/
+
+# Dotenv file
+.env
+/node_modules/
+
+.DS_Store
