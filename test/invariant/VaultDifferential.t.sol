@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {ILPToken} from "src/interfaces/ILPToken.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
+import {etchWETH} from "../vault/mocks.sol";
 
 contract UniFactoryStubNoFee {
     address public feeTo; // address(0): no protocol-fee shares, so share counts stay comparable
@@ -315,7 +316,7 @@ contract VaultDifferentialTest is Test {
 
     /// The implementation under test: the Solidity reference here, the Huff port in the *Huff subclass.
     function _deployVault() internal virtual returns (HuffSwapVault) {
-        return new HuffSwapVault();
+        return new HuffSwapVault(etchWETH(vm));
     }
 
     function setUp() public {

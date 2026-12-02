@@ -8,7 +8,7 @@ import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {IVault} from "./IVault.sol";
 import {deployVault} from "../Deploy.sol";
 import {LedgerTest} from "./Ledger.t.sol";
-import {FeeOnTransferToken, FlakyBalanceToken, FullFeeToken, ExtraInflowToken} from "./mocks.sol";
+import {FeeOnTransferToken, FlakyBalanceToken, FullFeeToken, ExtraInflowToken, etchWETH} from "./mocks.sol";
 
 /// Same call on the Solidity reference and on the Huff port: same success, same return or revert data, same
 /// vault logs. Each vault holds its own tokens, so token-side logs only match in count.
@@ -17,7 +17,7 @@ abstract contract VaultEquivalence is Test {
     HuffSwapVault huff;
 
     function _setUpVaults() internal {
-        sol = new HuffSwapVault();
+        sol = new HuffSwapVault(etchWETH(vm));
         huff = HuffSwapVault(deployVault(vm));
     }
 
@@ -134,6 +134,35 @@ contract HuffVaultSliceTest is VaultEquivalence {
 contract LedgerTestHuff is LedgerTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
+    }
+
+    // The BALLS/Huff vault does not have depositETH or WETH() yet (router-free plan, Task 4): skip their tests.
+    function test_depositETHWrapsAndCredits() public override {
+        vm.skip(true);
+    }
+
+    function test_depositETHZeroReverts() public override {
+        vm.skip(true);
+    }
+
+    function test_depositETHWithoutWETHCodeReverts() public override {
+        vm.skip(true);
+    }
+
+    function test_depositETHBubblesWETHRevert() public override {
+        vm.skip(true);
+    }
+
+    function test_depositETHThenSwapAndWithdrawWETH() public override {
+        vm.skip(true);
+    }
+
+    function test_ethOnlyThroughDepositETH() public override {
+        vm.skip(true);
+    }
+
+    function test_WETHGetter() public override {
+        vm.skip(true);
     }
 }
 

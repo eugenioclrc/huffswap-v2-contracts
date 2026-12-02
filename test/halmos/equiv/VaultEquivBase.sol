@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
+import {etchWETH} from "../../vault/mocks.sol";
 import {IVault} from "../../vault/IVault.sol";
 import {VAULT_INITCODE} from "./VaultBytecode.sol";
 import {EquivUniverse} from "./EquivUniverse.sol";
@@ -32,7 +33,7 @@ abstract contract VaultEquivBase is Test, SymTest, EquivUniverse {
     uint256 private constant ZERO_POS = 2; // position of address(0) among the holders (A, B, address(0), ...)
 
     function setUp() public virtual {
-        refVault = address(new HuffSwapVault());
+        refVault = address(new HuffSwapVault(etchWETH(vm)));
         huffVault = _create(_huffInitcode());
         bytes memory tokenCode = address(new EquivToken()).code;
         vm.etch(T0, tokenCode);

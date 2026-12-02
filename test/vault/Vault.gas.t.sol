@@ -9,6 +9,7 @@ import {ILPToken} from "src/interfaces/ILPToken.sol";
 import {IERC20} from "src/interfaces/IERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "./IVault.sol";
+import {etchWETH} from "./mocks.sol";
 
 // Gas of the HuffSwap vault against Uniswap V2, on the same tokens, reserves and amounts. Four arms:
 //
@@ -242,7 +243,7 @@ contract VaultGasTest is Test {
 
     /// The implementation under test: the Solidity reference here, the Huff port in the *Huff subclass.
     function _deployVault() internal virtual returns (HuffSwapVault) {
-        return new HuffSwapVault();
+        return new HuffSwapVault(etchWETH(vm));
     }
 
     function setUp() public {

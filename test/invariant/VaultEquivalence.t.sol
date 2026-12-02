@@ -5,7 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "../vault/IVault.sol";
-import {FeeOnTransferToken} from "../vault/mocks.sol";
+import {FeeOnTransferToken, etchWETH} from "../vault/mocks.sol";
 import {deployVault} from "../Deploy.sol";
 
 /// Performs the SAME random action on the Solidity reference and on the Huff port and records the first
@@ -365,7 +365,7 @@ contract VaultEquivalenceInvariant is Test {
     HuffSwapVault huff;
 
     function setUp() public {
-        sol = new HuffSwapVault();
+        sol = new HuffSwapVault(etchWETH(vm));
         huff = HuffSwapVault(deployVault(vm));
         h = new EquivalenceHandler(sol, huff);
         targetContract(address(h));

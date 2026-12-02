@@ -5,6 +5,10 @@ import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 import {VaultLedger} from "./VaultLedger.sol";
 
+interface IWETH {
+    function deposit() external payable;
+}
+
 /// @title HuffSwapVault
 /// @notice Singleton: ERC-6909 internal balances (VaultLedger) plus Uniswap V2 pools as internal records.
 ///         LP shares are ERC-6909 tokens with `id = uint256(poolId)`.
@@ -47,8 +51,26 @@ contract HuffSwapVault is VaultLedger {
 
     uint256 public constant MINIMUM_LIQUIDITY = 1000;
 
+    /// @notice The wrapped-ether token `depositETH` wraps into. Fixed at deployment.
+    address public immutable WETH;
+
+    constructor(address weth) {
+        WETH = weth;
+    }
+
     mapping(bytes32 poolId => Pool) public pools;
     mapping(bytes32 poolId => Oracle) public oracles;
+
+    /// @notice Wraps `msg.value` into WETH and credits it to the caller's internal balance. The only payable function.
+    /// @dev WETH is trusted, so the credit is `msg.value` and the balance is not measured as in `_pull`.
+    function depositETH() external payable nonReentrant returns (uint256) {
+        if (msg.value == 0) revert InsufficientInputAmount();
+        IWETH(WETH).deposit{value: msg.value}();
+        uint256 id = _tokenId(WETH);
+        _credit(msg.sender, id, msg.value);
+        emit Transfer(msg.sender, address(0), msg.sender, id, msg.value);
+        return msg.value;
+    }
 
     /// @notice Pool key for a token pair. Tokens must be sorted (token0 < token1), otherwise the id matches no pool.
     function poolId(address token0, address token1) public pure returns (bytes32 id) {

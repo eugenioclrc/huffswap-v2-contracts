@@ -6,7 +6,24 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 
 import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
-import {ExtraInflowToken, FeeOnTransferToken, FlakyBalanceToken, FullFeeToken, ReentrantToken} from "./mocks.sol";
+import {
+    ExtraInflowToken,
+    FeeOnTransferToken,
+    FlakyBalanceToken,
+    FullFeeToken,
+    ReentrantToken,
+    etchWETH,
+    WETH9
+} from "./mocks.sol";
+
+/// A WETH whose deposit always reverts with custom error data.
+contract RevertingWETH {
+    error Nope(uint256 code, bytes data);
+
+    fallback() external payable {
+        revert Nope(42, hex"deadbeef");
+    }
+}
 
 /// Calls the vault twice inside one external call, so both run in the same transaction.
 contract DoubleCaller {
@@ -30,7 +47,7 @@ contract LedgerTest is Test {
 
     /// The implementation under test: the Solidity reference here, the Huff port in the *Huff subclass.
     function _deployVault() internal virtual returns (HuffSwapVault) {
-        return new HuffSwapVault();
+        return new HuffSwapVault(etchWETH(vm));
     }
 
     function setUp() public {
@@ -225,6 +242,88 @@ contract LedgerTest is Test {
         assertFalse(rt.reentrySucceeded());
         assertEq(bytes4(rt.reentryError()), VaultLedger.Reentrancy.selector);
         assertEq(vault.balanceOf(user, uint256(uint160(address(rt)))), 10);
+    }
+
+    function test_depositETHWrapsAndCredits() public virtual {
+        vm.deal(user, 1 ether);
+        vm.expectEmit(true, true, true, true);
+        emit Transfer(user, address(0), user, uint256(uint160(WETH9)), 1 ether);
+        vm.prank(user);
+        assertEq(vault.depositETH{value: 1 ether}(), 1 ether);
+        assertEq(vault.balanceOf(user, uint256(uint160(WETH9))), 1 ether);
+        assertEq(MockERC20(WETH9).balanceOf(address(vault)), 1 ether);
+        assertEq(address(vault).balance, 0);
+        assertEq(user.balance, 0);
+    }
+
+    function test_depositETHZeroReverts() public virtual {
+        vm.prank(user);
+        vm.expectRevert(VaultLedger.InsufficientInputAmount.selector);
+        vault.depositETH();
+    }
+
+    /// A WETH with no code makes depositETH revert empty.
+    function test_depositETHWithoutWETHCodeReverts() public virtual {
+        vm.etch(WETH9, "");
+        vm.deal(user, 1 ether);
+        vm.prank(user);
+        vm.expectRevert(bytes(""));
+        vault.depositETH{value: 1 ether}();
+        assertEq(vault.balanceOf(user, uint256(uint160(WETH9))), 0);
+    }
+
+    function test_depositETHBubblesWETHRevert() public virtual {
+        vm.etch(WETH9, address(new RevertingWETH()).code);
+        vm.deal(user, 1 ether);
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(RevertingWETH.Nope.selector, 42, hex"deadbeef"));
+        vault.depositETH{value: 1 ether}();
+    }
+
+    function test_depositETHThenSwapAndWithdrawWETH() public virtual {
+        address weth = WETH9;
+        vm.deal(user, 10 ether);
+        _fund(token, user, 10e18);
+        vm.startPrank(user);
+        vault.depositETH{value: 10 ether}();
+        vault.deposit(address(token), 10e18);
+        (address t0, address t1) = weth < address(token) ? (weth, address(token)) : (address(token), weth);
+        vault.addLiquidityInternal(t0, t1, 5 ether, 5 ether, 0, 0, block.timestamp);
+        address[] memory path = new address[](2);
+        (path[0], path[1]) = (weth, address(token));
+        uint256 out = vault.swapFromInternal(path, 1 ether, 0, user, block.timestamp);
+        assertGt(out, 0);
+        assertEq(token.balanceOf(user), out);
+        assertEq(vault.balanceOf(user, uint256(uint160(weth))), 4 ether);
+        vault.withdraw(weth, 1 ether);
+        assertEq(MockERC20(weth).balanceOf(user), 1 ether);
+        vm.stopPrank();
+    }
+
+    function test_ethOnlyThroughDepositETH() public virtual {
+        vm.deal(user, 10 ether);
+        vm.startPrank(user);
+        // The nonpayable check reverts with empty data; any other failure returns a 4-byte error.
+        (bool ok, bytes memory ret) = address(vault).call{value: 1}("");
+        assertFalse(ok, "empty calldata with value");
+        assertEq(ret.length, 0, "empty calldata: not the nonpayable revert");
+        (ok, ret) = address(vault).call{value: 1}(abi.encodeCall(VaultLedger.deposit, (address(token), 1)));
+        assertFalse(ok, "deposit with value");
+        assertEq(ret.length, 0, "deposit: not the nonpayable revert");
+        (ok, ret) = address(vault).call{value: 1}(abi.encodeCall(VaultLedger.withdraw, (address(token), 0)));
+        assertFalse(ok, "withdraw with value");
+        assertEq(ret.length, 0, "withdraw: not the nonpayable revert");
+        address[] memory path = new address[](2);
+        (ok, ret) =
+            address(vault).call{value: 1}(abi.encodeCall(HuffSwapVault.swapInternal, (path, 1, 0, block.timestamp)));
+        assertFalse(ok, "swap with value");
+        assertEq(ret.length, 0, "swap: not the nonpayable revert");
+        vm.stopPrank();
+        assertEq(address(vault).balance, 0);
+    }
+
+    function test_WETHGetter() public virtual {
+        assertEq(vault.WETH(), WETH9);
     }
 
     function test_lockReleasedAfterCall() public {

@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.25;
 
+import {Vm} from "forge-std/Vm.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
+import {WETH} from "solady/tokens/WETH.sol";
+
+address constant WETH9 = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+
+/// Etches solady's WETH at the mainnet WETH9 address, the Huff vault's default, so both vaults see the same WETH.
+function etchWETH(Vm vm) returns (address) {
+    vm.etch(WETH9, address(new WETH()).code);
+    return WETH9;
+}
 
 /// 1% of every transferFrom stays burned, so the receiver gets 99%.
 contract FeeOnTransferToken is MockERC20 {

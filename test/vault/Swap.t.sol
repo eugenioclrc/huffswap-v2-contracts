@@ -6,7 +6,14 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
-import {FeeOnTransferToken, FullFeeToken, ReentrantToken, ExtraInflowToken, FailingPushToken} from "./mocks.sol";
+import {
+    FeeOnTransferToken,
+    FullFeeToken,
+    ReentrantToken,
+    ExtraInflowToken,
+    FailingPushToken,
+    etchWETH
+} from "./mocks.sol";
 
 contract SwapTest is Test {
     HuffSwapVault vault;
@@ -27,7 +34,7 @@ contract SwapTest is Test {
 
     /// The implementation under test: the Solidity reference here, the Huff port in the *Huff subclass.
     function _deployVault() internal virtual returns (HuffSwapVault) {
-        return new HuffSwapVault();
+        return new HuffSwapVault(etchWETH(vm));
     }
 
     function setUp() public {
