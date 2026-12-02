@@ -11,8 +11,11 @@ fs_permissions = [{ access = "read", path = "./"}]
 ffi = true
 
 # via-IR build, for measuring it: FOUNDRY_PROFILE=ir forge test ...
+# It skips the halmos harness: solc's via-IR pipeline stops on test/halmos/equiv/add-internal.t.sol ("too deep in
+# the stack"), and halmos builds with the default profile.
 [profile.ir]
 via_ir = true
+skip = ["test/halmos/**"]
 
 # CI (.github/workflows/test.yml) runs with FOUNDRY_PROFILE=ci: the default settings
 [profile.ci]
