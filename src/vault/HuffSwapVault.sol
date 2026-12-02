@@ -20,6 +20,7 @@ contract HuffSwapVault is VaultLedger {
     error InvalidPath();
     error InsufficientLiquidity();
     error InsufficientOutputAmount();
+    error ExcessiveInputAmount();
 
     event Mint(bytes32 indexed poolId, address indexed sender, uint256 amount0, uint256 amount1, uint256 shares);
     event Burn(bytes32 indexed poolId, address indexed sender, uint256 amount0, uint256 amount1, uint256 shares);
@@ -320,6 +321,111 @@ contract HuffSwapVault is VaultLedger {
             _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
             emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
         }
+    }
+
+    /// @notice Multi-hop exact-out swap: pulls exactly the needed amount of path[0] from the wallet (the vault must
+    ///         receive exactly that, so fee-on-transfer and over-delivering tokens revert `InsufficientInputAmount()`)
+    ///         and pushes `amountOut` of the last token to `to`. Pools are written from the last to the first, so the
+    ///         Sync/Swap logs come in reverse path order. The pull comes after the pools are written: the amount is only
+    ///         known then. Returns the amount pulled.
+    function swapExactOut(address[] calldata path, uint256 amountOut, uint256 amountInMax, address to, uint256 deadline)
+        external
+        nonReentrant
+        returns (uint256 amountIn)
+    {
+        if (block.timestamp > deadline) revert Expired();
+        if (path.length < 2) revert InvalidPath();
+        if (to == address(this)) revert InvalidReceiver();
+        amountIn = _routeOut(path, amountOut, amountInMax);
+        _pullExact(path[0], amountIn);
+        SafeTransferLib.safeTransfer(path[path.length - 1], to, amountOut);
+    }
+
+    /// @notice Multi-hop exact-out swap paid from and credited to the caller's internal balances. Logs come in
+    ///         reverse path order. Returns the amount debited.
+    function swapExactOutInternal(address[] calldata path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
+        external
+        nonReentrant
+        returns (uint256 amountIn)
+    {
+        if (block.timestamp > deadline) revert Expired();
+        if (path.length < 2) revert InvalidPath();
+        amountIn = _routeOut(path, amountOut, amountInMax);
+        _debit(msg.sender, _tokenId(path[0]), amountIn);
+        _credit(msg.sender, _tokenId(path[path.length - 1]), amountOut);
+    }
+
+    /// @notice Multi-hop exact-out swap: pulls exactly the needed path[0] from the wallet (as in swapExactOut) and
+    ///         credits `amountOut` to the caller's internal balance. Logs come in reverse path order. Returns the
+    ///         amount pulled.
+    function swapExactOutToInternal(address[] calldata path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
+        external
+        nonReentrant
+        returns (uint256 amountIn)
+    {
+        if (block.timestamp > deadline) revert Expired();
+        if (path.length < 2) revert InvalidPath();
+        amountIn = _routeOut(path, amountOut, amountInMax);
+        _pullExact(path[0], amountIn);
+        _credit(msg.sender, _tokenId(path[path.length - 1]), amountOut);
+    }
+
+    /// @notice Multi-hop exact-out swap: debits the needed path[0] from the caller's internal balance and pushes
+    ///         `amountOut` to `to`. Logs come in reverse path order. Returns the amount debited.
+    function swapExactOutFromInternal(
+        address[] calldata path,
+        uint256 amountOut,
+        uint256 amountInMax,
+        address to,
+        uint256 deadline
+    ) external nonReentrant returns (uint256 amountIn) {
+        if (block.timestamp > deadline) revert Expired();
+        if (path.length < 2) revert InvalidPath();
+        if (to == address(this)) revert InvalidReceiver();
+        amountIn = _routeOut(path, amountOut, amountInMax);
+        _debit(msg.sender, _tokenId(path[0]), amountIn);
+        SafeTransferLib.safeTransfer(path[path.length - 1], to, amountOut);
+    }
+
+    /// @dev Walks the path from the last pool to the first: each hop quotes on the pool as the hop after it left it
+    ///      and writes it, so a path that repeats a pool stays consistent.
+    function _routeOut(address[] calldata path, uint256 amountOut, uint256 amountInMax)
+        private
+        returns (uint256 amountIn)
+    {
+        amountIn = amountOut;
+        for (uint256 i = path.length - 1; i != 0; --i) {
+            amountIn = _swapOut(path[i - 1], path[i], amountIn);
+        }
+        if (amountIn > amountInMax) revert ExcessiveInputAmount();
+    }
+
+    /// @dev V2 getAmountIn. The checks before any arithmetic keep it Panic-free: reserveIn < 2^112 and
+    ///      amountOut < reserveOut < 2^112.
+    function _swapOut(address tokenIn, address tokenOut, uint256 amountOut) private returns (uint256 amountIn) {
+        if (amountOut == 0) revert InsufficientOutputAmount();
+        bool zeroForOne = tokenIn < tokenOut;
+        bytes32 id = zeroForOne ? poolId(tokenIn, tokenOut) : poolId(tokenOut, tokenIn);
+        Pool memory p = pools[id];
+        (uint256 reserveIn, uint256 reserveOut) =
+            zeroForOne ? (uint256(p.reserve0), uint256(p.reserve1)) : (uint256(p.reserve1), uint256(p.reserve0));
+        if (reserveIn == 0 || amountOut >= reserveOut) revert InsufficientLiquidity();
+
+        amountIn = reserveIn * amountOut * 1000 / ((reserveOut - amountOut) * 997) + 1;
+
+        if (zeroForOne) {
+            _update(id, p, reserveIn + amountIn, reserveOut - amountOut);
+            emit Swap(id, msg.sender, amountIn, 0, 0, amountOut);
+        } else {
+            _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
+            emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
+        }
+    }
+
+    /// @dev The vault must receive exactly `amount`: less (fee on transfer) or more (an over-delivering token)
+    ///      reverts, so nothing is left stuck in the vault.
+    function _pullExact(address token, uint256 amount) private {
+        if (_pullUncapped(token, amount) != amount) revert InsufficientInputAmount();
     }
 
     function _sortedPoolId(address token0, address token1) private pure returns (bytes32) {
