@@ -1,0 +1,2235 @@
+/// @title HuffSwap Vault, Huff port: map, storage layout, invariants, constants, events and hand-written macros
+/// @notice Huff port of src/vault/HuffSwapVault.sol and src/vault/VaultLedger.sol, which stay the reference and
+///         the spec. The port is equivalent as seen from outside: same ABI, same return data, same events, the
+///         same revert data (custom errors, Panic(0x11), and empty data where Solidity reverts without a
+///         reason: an unknown selector, callvalue on a nonpayable function, calldata its ABI decoder rejects),
+///         and the same exceptional halt where the reference's nonReentrant writes transient storage inside a
+///         static call (CHECK_UNLOCKED below).
+/// @dev Map of the port
+///        src/Vault.huff                  entry point: the function table and the selector dispatcher (MAIN)
+///        src/vault/huff/template.huff    this file: storage layout, invariants, constants, event topics and the
+///                                        Huff macros BALLS cannot express (branches, the hop loop, reverts)
+///        src/vault/huff/Slots.balls      the slots of a balance, an allowance and an operator flag, and why
+///                                        their preimages are tagged
+///        src/vault/huff/Ledger.balls     VaultLedger: deposit, withdraw, transfer, transferFrom, approve,
+///                                        setOperator and the shared _PULL / _CREDIT / _DEBIT / _EMIT_TRANSFER
+///        src/vault/huff/Liquidity.balls  addLiquidity(Internal), removeLiquidity(Internal), the pool update
+///        src/vault/huff/Swap.balls       swapInternal, swapExactIn, swapToInternal, swapFromInternal, one hop
+///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY
+///        src/libraries/*.huff            the repo's shared macros: REQUIRE (Errors), MIN / SQRT / TERNARY
+///                                        (SafeMath), ERC20_TRANSFER (SafeERC20), LOCK / UNLOCK (ReentrancyGuard)
+///      BALLS compiles each X.balls into X.huff; build.sh then writes main.huff = this file followed by Slots,
+///      Ledger, Liquidity, Swap and Views. main.huff and the part .huff files are generated: edit the .balls
+///      sources and this file, never the output.
+///
+///      Build and test
+///        bash build.sh                          regenerates the .huff files, assembles main.huff and
+///                                               checks the dispatcher's hash (see Vault.huff)
+///        hnc -e cancun -b src/Vault.huff        the deploy bytecode (no constructor arguments)
+///        forge test                             the tests compile src/Vault.huff with hnc via ffi (test/Deploy.sol)
+///        forge test --mc VaultGasTestHuff -vv   gas of every function
+///      test/vault/Huff*.t.sol rerun the Solidity suites against the Huff build and send the same calls to both
+///      vaults, asserting the same success, return or revert data and logs; test/invariant/VaultEquivalence.t.sol
+///      does the same under random call sequences.
+///      build.sh regenerates every BALLS target in this repo: the five vault parts above and the two BALLS
+///      libraries the vault includes (src/libraries/SafeMath.balls and SafeERC20.balls). It needs BALLS 0.0.4,
+///      the version the committed .huff files were built with, and stops otherwise; with it,
+///      `FORCE=1 bash build.sh` rebuilds them byte for byte.
+///
+///      Names used in every file of the port
+///        poolId         keccak256(token0 ‖ token1) with token0 < token1: a pool's key and the slot of its pool
+///                       word (the BALLS fns call it id)
+///        pool word      the packed record reserve0 | reserve1 << 112 | blockTimestampLast << 224, the Huff
+///                       counterpart of the reference's struct Pool
+///        token id       uint160(token), the ERC-6909 id of a token's internal balances (the reference's _tokenId)
+///        LP id          uint256(poolId), the ERC-6909 id of a pool's shares
+///        clean address  a word with none of bits 160..255 set; "dirty upper bits" is the opposite
+///        scratch        memory 0x00..0x7f; the frame is Liquidity.balls' memory from 0x80 (see Memory below)
+///        a | b, a ‖ b   bitwise or; the concatenation of two 32-byte words (a keccak256 preimage)
+///        Name() = 0x..  a custom error and its 4-byte selector, the revert data
+///
+///      Storage layout. It is not the reference's (Solidity mappings): only what the getters return matches,
+///      for every real pool and account (see the ponytail note below).
+///        pool word                                     slot poolId
+///        price0CumulativeLast / price1CumulativeLast   slot poolId + 1 / poolId + 2
+///        totalSupply[LP id]                            slot LP id + 3
+///        balanceOf[owner][id]                          keccak256(owner | BALANCE_TAG   ‖ id)
+///        allowance[owner][spender][id]                 keccak256(owner | ALLOWANCE_TAG ‖ spender ‖ id)
+///        isOperator[owner][spender]                    keccak256(owner | OPERATOR_TAG  ‖ spender)
+///      The tags sit above any address in the first word of the preimage and keep the balance, operator and
+///      poolId preimages, which all have 64 bytes, from ever being equal (Slots.balls has the details). That
+///      holds only for clean addresses: invariant 1.
+///      ponytail: pools(id) / oracles(id) / totalSupply(id) read raw slots, so for an id that is no pool they
+///      can return another family's word where the reference returns 0. No write path takes a raw id.
+///      Reentrancy lock: transient slot LOCKED_SLOT (0), where the reference uses
+///      keccak256("huffswap.vault.lock") - 1. Transient storage is private to the contract and cleared after
+///      the transaction: the slot number cannot be observed.
+///
+///      Invariants. The files cite them by number where an unchecked operation or a skipped check relies on one.
+///        1. Clean addresses: every address that reaches a hash, a slot or the ledger is clean. The decoders
+///           check the fixed arguments (REVERT_EMPTY_IF), LOAD_ADDRESS and FIRST_HOP_CHECKS the path elements.
+///        2. Disjoint ids: every LP id is above type(uint160).max, so it never equals a token id and no token
+///           credit can reach an LP balance. The first mint of a pool reverts PoolIdCollision() otherwise.
+///        3. Supply = sum of LP balances: the balances of an LP id add up to its totalSupply (mints credit and
+///           raise it, burns debit and lower it, transfers move balances, and 2 keeps every other credit off LP
+///           ids). The first mint locks MINIMUM_LIQUIDITY on address(0), which never calls and so never burns,
+///           moves or approves them: a pool's supply never returns to 0, and a burn has shares < supply.
+///        4. Live reserves: supply != 0 implies reserve0 != 0 and reserve1 != 0 (proof in Liquidity.balls).
+///        5. uint112: reserves fit in 112 bits (the pool word packs them), and so does every amount added to a
+///           reserve: the desired amounts and a swap's first input are checked against type(uint112).max
+///           (Overflow()), _PULL never returns more than it was asked for, and a later hop's input is the
+///           previous hop's output, below a reserve.
+///
+///      Memory. There is no free memory pointer. Scratch (0x00..0x7f) holds slot preimages, token calls, event
+///      data and return data; each write is consumed (hashed, logged, sent or returned) before the next one
+///      overwrites it. Liquidity.balls keeps a per-call frame at 0x80..0x17f (map in its header) across its
+///      token calls, so no macro it calls writes at 0x80 or above.
+///
+///      Conventions. Stack comments list the bottom first and the top last: [a, b, top]. When BALLS calls a
+///      macro F(x, y, z), x ends on top, so F sees [z, y, x]; a fn's first return value is left on top.
+///      "ponytail:" marks a deliberate simplification and the limit it accepts.
+
+#include "src/libraries/Errors.huff"
+#include "src/libraries/SafeMath.huff"
+#include "src/libraries/SafeERC20.huff"
+#include "src/libraries/ReentrancyGuard.huff"
+
+#define constant LOCKED_SLOT = 0x00 // transient (EIP-1153), used by LOCK / UNLOCK / CHECK_UNLOCKED
+// Tags or-ed into the owner word of a slot preimage (bits 160 and 161, above any clean address): see the
+// storage layout above and Slots.balls.
+#define constant BALANCE_TAG = 0x10000000000000000000000000000000000000000
+#define constant ALLOWANCE_TAG = 0x20000000000000000000000000000000000000000
+#define constant OPERATOR_TAG = 0x30000000000000000000000000000000000000000
+#define constant MASK112 = 0xffffffffffffffffffffffffffff // type(uint112).max: reserves and swap amounts
+// Bits 160..255: a word with any of them set is not a clean address
+#define constant HIGH96 = 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+#define constant MINIMUM_LIQUIDITY = 0x3e8 // 1000 shares locked on address(0) by a pool's first mint
+// supportsInterface ids, left-aligned as a bytes4 argument sits in calldata
+#define constant IID_ERC6909 = 0x0f632fb300000000000000000000000000000000000000000000000000000000
+#define constant IID_ERC165 = 0x01ffc9a700000000000000000000000000000000000000000000000000000000
+
+// The reference's events, as an ABI listing: no code here hashes them.
+#define event Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)
+#define event OperatorSet(address indexed owner, address indexed spender, bool approved)
+#define event Approval(address indexed owner, address indexed spender, uint256 indexed id, uint256 amount)
+#define event Mint(bytes32 indexed poolId, address indexed sender, uint256 amount0, uint256 amount1, uint256 shares)
+#define event Burn(bytes32 indexed poolId, address indexed sender, uint256 amount0, uint256 amount1, uint256 shares)
+#define event Sync(bytes32 indexed poolId, uint112 reserve0, uint112 reserve1)
+#define event Swap(bytes32 indexed poolId, address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out)
+
+// Their topic0 as literals, keccak256 of each signature above: the vault's BALLS sources use them as constants.
+// The equivalence tests compare the vault's logs with the reference's.
+#define constant TRANSFER_EVENT = 0x1b3d7edb2e9c0b0e7c525b20aaaef0f5940d2ed71663c7d39266ecafac728859
+#define constant OPERATOR_SET_EVENT = 0xceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267
+#define constant APPROVAL_EVENT = 0xb3fd5071835887567a0671151121894ddccc2842f1d10bedad13e0d17cace9a7
+#define constant MINT_EVENT = 0x722768ee5d66db018daccc640dcabb605ded7913e80283add7a944f2860dda3a
+#define constant BURN_EVENT = 0x10233e9be68347452703ef9e0fcc6c26dfe90b54044fd9e05acf3944dbbb17cb
+#define constant SYNC_EVENT = 0x873eef580d57e0cb771f209f01cb897b10e832c5b4935801f0b99d7be262ffdf
+#define constant SWAP_EVENT = 0x64ae5535b82d46e990d13e12229a57336b77bc68e7a3f17474e4b5b9338ba86f
+
+// Hand-written macros. Each one is declared in the .balls files that use it as
+// `extern NAME() stack(in, out) reads(...) writes(...)`: stack(in, out) is its stack effect, and reads / writes
+// list its effects (CONTROL_FLOW, MEMORY, STORAGE, RECEIPT_LOGS), which the BALLS scheduler uses to decide which
+// statements it may reorder around the call. Keep those declarations in step with the stacks and effects
+// documented here. BALLS has no loops and no if/else, so every branch of the port lives below: most of them only
+// pick one of two BALLS fns (the _NAME fns of Liquidity.balls and Swap.balls).
+
+// ---- Calldata decoding and revert helpers
+
+/// Reads an address from calldata at a computed position. Dirty upper bits revert with empty data, as
+/// Solidity's decoder does when an element of a calldata address[] is accessed (invariant 1). Reads path[0]
+/// and path[i + 2] in Swap.balls (path[1] goes through FIRST_HOP_CHECKS; fixed-position arguments through
+/// REVERT_EMPTY_IF).
+/// Stack: [pos] -> [address]. Reverts: empty data.
+#define macro LOAD_ADDRESS() = takes(1) returns(1) {
+    // [pos]
+    calldataload
+    dup1 0xa0 shr iszero clean jumpi
+    0x00 dup1 revert
+    clean:
+}
+
+/// Reverts with empty data when cond is non-zero, the way Solidity's ABI decoder rejects calldata. Every
+/// function that takes arguments ors all of its decoder checks into one cond: calldata shorter than its static
+/// head, an address with dirty upper bits, a bool above 1, a bytes4 with low bytes set, and for the four swaps
+/// the address[] offset, length and bounds (_DECODE_PATH in Swap.balls). swapInternal adds callvalue, which
+/// the dispatcher does not check for it. Stack: [cond] -> [].
+#define macro REVERT_EMPTY_IF() = takes(1) returns(0) {
+    // [cond]
+    iszero ok jumpi
+    0x00 dup1 revert
+    ok:
+}
+
+/// Panic(uint256 code) when cond is non-zero: the revert of the reference's checked arithmetic (the vault
+/// only uses code 0x11, overflow or underflow). Stack: [cond] -> []. Scratch: 0x00..0x3f, only when it
+/// reverts.
+#define macro PANIC_IF(code) = takes(1) returns(0) {
+    // [cond]
+    iszero ok jumpi
+    0x4e487b71 0x00 mstore
+    <code> 0x20 mstore
+    0x24 0x1c revert
+    ok:
+}
+
+// ---- Reentrancy
+
+/// Reentrancy guard of a function that makes no external call (transfer, transferFrom, approve, setOperator,
+/// addLiquidityInternal, removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
+/// refuses to start inside another locked call (Reentrancy() = 0xab143c06, like LOCK) and never holds the lock.
+/// Setting and clearing the transient lock around it would be invisible: no other code runs in between, and the
+/// slot ends at 0 either way. The write of 0 back is not for the value: the reference's nonReentrant always
+/// executes a TSTORE here, and TSTORE in a STATICCALL frame is an exceptional halt (empty returndata, all gas
+/// consumed). Without the write, a static call would run on and revert later with a custom error instead of
+/// halting where the reference halts. It costs 100 gas. Functions that call a token use LOCK / UNLOCK
+/// (src/libraries/ReentrancyGuard.huff).
+/// Stack: [] -> []. Reads the transient LOCKED_SLOT and writes 0 back to it.
+#define macro CHECK_UNLOCKED() = takes(0) returns(0) {
+    [LOCKED_SLOT] tload iszero ok jumpi
+    0xab143c06 0x00 mstore // `Reentrancy()`.
+    0x04 0x1c revert
+    ok:
+    0x00 [LOCKED_SLOT] tstore // halts in a static frame, like the reference
+}
+
+// ---- Ledger
+
+/// transferFrom's permission check (VaultLedger.transferFrom): nothing to do when caller is the sender or
+/// isOperator[sender][caller]; otherwise spends allowance[sender][caller][id], unless it is type(uint256).max
+/// (an unlimited allowance is not decremented). Emits no Approval, like the reference.
+/// Stack: [amount, id, sender] -> []. Storage: reads the operator slot and the allowance slot, writes the
+/// allowance slot. Scratch: 0x00..0x5f (slot preimages). Reverts: InsufficientPermission() = 0xdeda9030 when
+/// the allowance is below amount.
+#define macro AUTHORIZE() = takes(3) returns(0) {
+    // takes: [amount, id, sender]
+    dup1 caller eq authorized jumpi
+    caller dup2 OPERATOR_SLOT() sload authorized jumpi
+    dup2 caller dup3 ALLOWANCE_SLOT()      // [amount, id, sender, slot]
+    dup1 sload                             // [amount, id, sender, slot, allowed]
+    dup1 not iszero unlimited jumpi        // allowed == type(uint256).max
+    dup5 dup2 lt iszero enough jumpi       // allowed < amount
+    0xdeda9030 0x00 mstore
+    0x04 0x1c revert
+    enough:
+    dup5 swap1 sub swap1 sstore            // allowance = allowed - amount
+    authorized jump
+    unlimited:
+    pop pop
+    authorized:
+    pop pop pop
+}
+
+// ---- Liquidity branches (Liquidity.balls; frame slots as in its header)
+
+/// _mintShares' `if (supply == 0)`: _MINT_FIRST for a pool's first mint (PoolIdCollision(), sqrt of the
+/// product, MINIMUM_LIQUIDITY locked on address(0) and the frame's supply set to it), else _MINT_NEXT (the
+/// smaller of the two pro-rata shares). Each branch leaves the shares to mint in the frame (0x160) and
+/// reverts InsufficientLiquidityMinted() = 0xd226f9d4 when there are none.
+/// Stack: [supply] -> []. Effects: those of the branch taken (storage, memory, logs).
+#define macro FIRST_OR_NEXT() = takes(1) returns(0) {
+    iszero first jumpi
+    _MINT_NEXT()
+    done jump
+    first:
+    _MINT_FIRST()
+    done:
+}
+
+/// _pullPaired's early return: when skip is 0 (some side arrived short and the pool has a supply), _REPAIR
+/// re-pairs the received amounts in the frame (0x120 / 0x140), checks the mins again and credits the unpaired
+/// rest. Stack: [skip] -> []. Effects: those of _REPAIR.
+#define macro REPAIR_UNLESS() = takes(1) returns(0) {
+    skip jumpi
+    _REPAIR()
+    skip:
+}
+
+/// _creditExcess' `if (excess == 0) return`: otherwise credits excess of token to msg.sender and emits
+/// Transfer(msg.sender, address(0), msg.sender, token, excess). Stack: [token, excess] -> [].
+#define macro CREDIT_EXCESS_IF_ANY() = takes(2) returns(0) {
+    dup1 iszero none jumpi
+    _CREDIT_EXCESS()
+    done jump
+    none:
+    pop pop
+    done:
+}
+
+/// _update's oracle block: accumulates both price oracles over elapsed when cond, which the caller computes as
+/// elapsed != 0 and reserve0 * reserve1 != 0 (two uint112 cannot wrap, so the product is 0 only when one
+/// reserve is). Stack: [elapsed, cond] -> []. Storage: writes slots poolId + 1 and poolId + 2.
+#define macro TWAP_IF() = takes(2) returns(0) {
+    iszero none jumpi
+    _TWAP()
+    done jump
+    none:
+    pop
+    done:
+}
+
+// ---- Swap (Swap.balls)
+
+/// The first hop's input checks as one branch, ok being their conjunction computed by _HOPS_START. When ok
+/// is 0 it finds the first failed check in the reference's order: path[1] with dirty upper bits (empty revert,
+/// the decoder on access), amount == 0 (InsufficientInputAmount() = 0x098fb561), amount above
+/// type(uint112).max (Overflow() = 0x35278d12). Later hops skip the amount checks (their amount is the
+/// previous output, in [1, reserveOut): invariant 5); their tokenOut is checked by LOAD_ADDRESS in _HOP_NEXT.
+/// Stack: [amount, tokenOut, ok] -> [amount]. Scratch: 0x00..0x1f, only when it reverts.
+#define macro FIRST_HOP_CHECKS() = takes(3) returns(1) {
+    ok jumpi
+    0xa0 shr iszero clean jumpi            // [amount]
+    0x00 dup1 revert
+    clean:
+    nonzero jumpi                          // amount != 0, so it is above uint112
+    0x098fb561 0x00 mstore
+    0x04 0x1c revert
+    nonzero:
+    0x35278d12 0x00 mstore
+    0x04 0x1c revert
+    ok:
+    pop
+}
+
+/// _route's loop: runs the hops of the path from the calldata position of path[0] (already checked) to that of
+/// the last element. The caller has already required two elements or more (InvalidPath()), so the first hop
+/// always runs; each hop leaves its tokenOut as the next tokenIn, and the loop ends once the position of
+/// tokenOut reaches last (positions step by 32 from pos, and last = pos + 32 * (length - 1)). The caller
+/// checks amountOutMin afterwards, as _route does.
+/// Stack: [last, amountIn, pos] -> [amountOut]. Effects: those of the hops (pool word and oracle slots,
+/// scratch, Sync and Swap logs) and their reverts.
+#define macro HOPS() = takes(3) returns(1) {
+    // takes: [last, amount, pos]
+    _HOPS_START()                        // [last, outPos, tokenOut, amount, tokenOut, tokenIn]: outPos is
+                                         // the position of tokenOut (pos + 32, path[1])
+    loop:
+        dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
+        HOP_BY_DIRECTION()               // side, whose pool (token, token) has no reserves)
+                                         // [last, outPos, tokenOut, amountOut]
+        dup4 dup4 lt iszero done jumpi   // outPos >= last: no hop left
+        _HOP_NEXT()                      // [last, outPos + 32, path[i + 2], amountOut, path[i + 2], tokenOut]
+        loop jump
+    done:
+        swap3 pop pop pop
+}
+
+/// One hop in the pool's direction (_HOP_01 when tokenIn < tokenOut, else _HOP_10), so neither side needs a
+/// select per value. Stack: [amountIn, tokenOut, tokenIn, zeroForOne] -> [amountOut]. Effects: those of the
+/// hop (its reverts, the pool word and oracle slots, scratch, Sync and Swap).
+#define macro HOP_BY_DIRECTION() = takes(4) returns(1) {
+    zeroForOne jumpi
+    _HOP_10()
+    done jump
+    zeroForOne:
+    _HOP_01()
+    done:
+}
+
+/// _update's oracle block for a swapped pool: accumulates the price oracles unless no time passed. _QUOTE
+/// already required both old reserves, so elapsed is the only condition left.
+/// Stack: [packed, id, elapsed] -> [] (packed: the pool word before the swap, id: its poolId). Storage:
+/// writes slots poolId + 1 and poolId + 2.
+#define macro SWAP_TWAP_IF() = takes(3) returns(0) {
+    dup1 iszero none jumpi
+    _SWAP_TWAP()
+    done jump
+    none:
+    pop pop pop
+    done:
+}
+
+// balls-insert-start
+#define macro ALLOWANCE_SLOT() = takes(3) returns(1) {
+    // takes:                      [id, spender, owner]
+    [ALLOWANCE_TAG]             // [id, spender, owner, ALLOWANCE_TAG]
+    or                          // [id, spender, or(ALLOWANCE_TAG, owner)]
+    0x0                         // [id, spender, or(ALLOWANCE_TAG, owner), 0x0]
+    mstore                      // [id, spender]
+    0x20                        // [id, spender, 0x20]
+    mstore                      // [id]
+    0x40                        // [id, 0x40]
+    mstore                      // []
+    0x60                        // [0x60]
+    0x0                         // [0x60, 0x0]
+    sha3                        // [slot]
+    // returns:                    [slot]
+}
+
+#define macro BALANCE_SLOT() = takes(2) returns(1) {
+    // takes:                      [id, owner]
+    [BALANCE_TAG]               // [id, owner, BALANCE_TAG]
+    or                          // [id, or(BALANCE_TAG, owner)]
+    0x0                         // [id, or(BALANCE_TAG, owner), 0x0]
+    mstore                      // [id]
+    0x20                        // [id, 0x20]
+    mstore                      // []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    sha3                        // [slot]
+    // returns:                    [slot]
+}
+
+#define macro OPERATOR_SLOT() = takes(2) returns(1) {
+    // takes:                      [spender, owner]
+    [OPERATOR_TAG]              // [spender, owner, OPERATOR_TAG]
+    or                          // [spender, or(OPERATOR_TAG, owner)]
+    0x0                         // [spender, or(OPERATOR_TAG, owner), 0x0]
+    mstore                      // [spender]
+    0x20                        // [spender, 0x20]
+    mstore                      // []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    sha3                        // [slot]
+    // returns:                    [slot]
+}
+// balls-insert-end
+
+
+// balls-insert-start
+#define macro APPROVE() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x1                         // [0x20, 0x0, 0x1]
+    0x0                         // [0x20, 0x0, 0x1, 0x0]
+    0x24                        // [0x20, 0x0, 0x1, 0x0, 0x24]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, id]
+    0x4                         // [0x20, 0x0, 0x1, 0x0, id, 0x4]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, id, spender]
+    caller                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller()]
+    [APPROVAL_EVENT]            // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT]
+    0x20                        // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20]
+    0x0                         // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0]
+    0x44                        // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, 0x44]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount]
+    0x0                         // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0]
+    dup2                        // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount]
+    dup9                        // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id]
+    dup9                        // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender]
+    caller                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller()]
+    calldatasize                // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), calldatasize()]
+    0x64                        // [..., 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), calldatasize(), 0x64]
+    gt                          // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), gt(0x64, calldatasize())]
+    dup12                       // [..., 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), gt(0x64, calldatasize()), spender]
+    0xa0                        // [..., 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), gt(0x64, calldatasize()), spender, 0xa0]
+    shr                         // [..., 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), gt(0x64, calldatasize()), shr(0xa0, spender)]
+    or                          // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller(), or(shr(0xa0, spender), gt(0x64, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller()]
+    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, id, spender, caller()]
+    ALLOWANCE_SLOT()            // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0, amount, ALLOWANCE_SLOT<>(caller(), spender, id)]
+    sstore                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0, amount, 0x0]
+    mstore                      // [0x20, 0x0, 0x1, 0x0, id, spender, caller(), APPROVAL_EVENT, 0x20, 0x0]
+    log4                        // [0x20, 0x0, 0x1, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro DEPOSIT() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [token]
+    0x24                        // [token, 0x24]
+    calldataload                // [token, amount]
+    dup2                        // [token, amount, token]
+    dup3                        // [token, amount, token, token]
+    0xa0                        // [token, amount, token, token, 0xa0]
+    shr                         // [token, amount, token, shr(0xa0, token)]
+    0x44                        // [token, amount, token, shr(0xa0, token), 0x44]
+    calldatasize                // [token, amount, token, shr(0xa0, token), 0x44, calldatasize()]
+    lt                          // [token, amount, token, shr(0xa0, token), lt(calldatasize(), 0x44)]
+    or                          // [token, amount, token, or(lt(calldatasize(), 0x44), shr(0xa0, token))]
+    REVERT_EMPTY_IF()           // [token, amount, token]
+    LOCK()                      // [token, amount, token]
+    _PULL()                     // [token, received]
+    dup1                        // [token, received, received]
+    swap2                       // [received, received, token]
+    caller                      // [received, received, token, caller()]
+    0x0                         // [received, received, token, caller(), 0x0]
+    dup5                        // [received, received, token, caller(), 0x0, received]
+    dup4                        // [received, received, token, caller(), 0x0, received, token]
+    caller                      // [received, received, token, caller(), 0x0, received, token, caller()]
+    _CREDIT()                   // [received, received, token, caller(), 0x0]
+    _EMIT_TRANSFER()            // [received]
+    0x0                         // [received, 0x0]
+    mstore                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    UNLOCK()                    // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro SET_OPERATOR() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x1                         // [0x20, 0x0, 0x1]
+    0x0                         // [0x20, 0x0, 0x1, 0x0]
+    0x4                         // [0x20, 0x0, 0x1, 0x0, 0x4]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, spender]
+    caller                      // [0x20, 0x0, 0x1, 0x0, spender, caller()]
+    [OPERATOR_SET_EVENT]        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT]
+    0x20                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20]
+    0x0                         // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0]
+    0x24                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, 0x24]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved]
+    0x0                         // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0]
+    dup2                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved]
+    dup8                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender]
+    caller                      // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller()]
+    calldatasize                // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), calldatasize()]
+    0x44                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), calldatasize(), 0x44]
+    gt                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize())]
+    dup11                       // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), spender]
+    0xa0                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), spender, 0xa0]
+    shr                         // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), shr(0xa0, spender)]
+    dup7                        // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), shr(0xa0, spender), approved]
+    0x1                         // [..., 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), shr(0xa0, spender), approved, 0x1]
+    lt                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), shr(0xa0, spender), lt(0x1, approved)]
+    or                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), gt(0x44, calldatasize()), or(lt(0x1, approved), shr(0xa0, spender))]
+    or                          // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller(), or(or(lt(0x1, approved), shr(0xa0, spender)), gt(0x44, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller()]
+    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, spender, caller()]
+    OPERATOR_SLOT()             // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0, approved, OPERATOR_SLOT<>(caller(), spender)]
+    sstore                      // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0, approved, 0x0]
+    mstore                      // [0x20, 0x0, 0x1, 0x0, spender, caller(), OPERATOR_SET_EVENT, 0x20, 0x0]
+    log3                        // [0x20, 0x0, 0x1, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro TRANSFER() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x1                         // [0x20, 0x0, 0x1]
+    0x0                         // [0x20, 0x0, 0x1, 0x0]
+    0x44                        // [0x20, 0x0, 0x1, 0x0, 0x44]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount]
+    0x24                        // [0x20, 0x0, 0x1, 0x0, amount, 0x24]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount, id]
+    0x4                         // [0x20, 0x0, 0x1, 0x0, amount, id, 0x4]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount, id, receiver]
+    caller                      // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller()]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver]
+    dup7                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount]
+    dup7                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id]
+    caller                      // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller()]
+    dup8                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver]
+    calldatasize                // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, calldatasize()]
+    0x64                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, calldatasize(), 0x64]
+    gt                          // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, gt(0x64, calldatasize())]
+    dup10                       // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, gt(0x64, calldatasize()), receiver]
+    0xa0                        // [..., 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, gt(0x64, calldatasize()), receiver, 0xa0]
+    shr                         // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, gt(0x64, calldatasize()), shr(0xa0, receiver)]
+    or                          // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver, or(shr(0xa0, receiver), gt(0x64, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver]
+    CHECK_UNLOCKED()            // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller(), receiver]
+    _CHECK_RECEIVER()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver, amount, id, caller()]
+    _DEBIT()                    // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller(), amount, id, receiver]
+    _CREDIT()                   // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, caller()]
+    _EMIT_TRANSFER()            // [0x20, 0x0, 0x1, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro TRANSFER_FROM() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x1                         // [0x20, 0x0, 0x1]
+    0x0                         // [0x20, 0x0, 0x1, 0x0]
+    0x64                        // [0x20, 0x0, 0x1, 0x0, 0x64]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount]
+    0x44                        // [0x20, 0x0, 0x1, 0x0, amount, 0x44]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount, id]
+    0x24                        // [0x20, 0x0, 0x1, 0x0, amount, id, 0x24]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount, id, receiver]
+    0x4                         // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, 0x4]
+    calldataload                // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id]
+    dup4                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver]
+    dup7                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount]
+    dup7                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id]
+    dup6                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender]
+    dup10                       // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount]
+    dup10                       // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id]
+    dup9                        // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender]
+    dup11                       // [..., 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver]
+    calldatasize                // [..., 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, calldatasize()]
+    0x84                        // [..., 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, calldatasize(), 0x84]
+    gt                          // [..., 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize())]
+    dup12                       // [..., 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), sender]
+    dup14                       // [..., amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), sender, receiver]
+    or                          // [..., 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), or(receiver, sender)]
+    0xa0                        // [..., amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), or(receiver, sender), 0xa0]
+    shr                         // [..., 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, gt(0x84, calldatasize()), shr(0xa0, or(receiver, sender))]
+    or                          // [..., 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver, or(shr(0xa0, or(receiver, sender)), gt(0x84, calldatasize()))]
+    REVERT_EMPTY_IF()           // [..., 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver]
+    CHECK_UNLOCKED()            // [..., 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender, receiver]
+    _CHECK_RECEIVER()           // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender, amount, id, sender]
+    AUTHORIZE()                 // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver, amount, id, sender]
+    _DEBIT()                    // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender, amount, id, receiver]
+    _CREDIT()                   // [0x20, 0x0, 0x1, 0x0, amount, id, receiver, sender]
+    _EMIT_TRANSFER()            // [0x20, 0x0, 0x1, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro WITHDRAW() = takes(0) returns(0) {
+    // takes:                      []
+    0x24                        // [0x24]
+    calldataload                // [amount]
+    caller                      // [amount, caller()]
+    0x4                         // [amount, caller(), 0x4]
+    calldataload                // [amount, caller(), token]
+    dup3                        // [amount, caller(), token, amount]
+    dup2                        // [amount, caller(), token, amount, token]
+    0x0                         // [amount, caller(), token, amount, token, 0x0]
+    caller                      // [amount, caller(), token, amount, token, 0x0, caller()]
+    dup7                        // [amount, caller(), token, amount, token, 0x0, caller(), amount]
+    dup6                        // [amount, caller(), token, amount, token, 0x0, caller(), amount, token]
+    caller                      // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller()]
+    calldatasize                // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), calldatasize()]
+    0x44                        // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), calldatasize(), 0x44]
+    gt                          // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), gt(0x44, calldatasize())]
+    dup9                        // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), gt(0x44, calldatasize()), token]
+    0xa0                        // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), gt(0x44, calldatasize()), token, 0xa0]
+    shr                         // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), gt(0x44, calldatasize()), shr(0xa0, token)]
+    or                          // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller(), or(shr(0xa0, token), gt(0x44, calldatasize()))]
+    REVERT_EMPTY_IF()           // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller()]
+    LOCK()                      // [amount, caller(), token, amount, token, 0x0, caller(), amount, token, caller()]
+    _DEBIT()                    // [amount, caller(), token, amount, token, 0x0, caller()]
+    _EMIT_TRANSFER()            // [amount, caller(), token]
+    ERC20_TRANSFER()            // []
+    UNLOCK()                    // []
+    stop                        // []
+    // returns:                    []
+}
+
+#define macro _CHECK_RECEIVER() = takes(1) returns(0) {
+    // takes:                      [receiver]
+    address                     // [receiver, address()]
+    dup2                        // [receiver, address(), receiver]
+    iszero                      // [receiver, address(), iszero(receiver)]
+    swap2                       // [iszero(receiver), address(), receiver]
+    eq                          // [iszero(receiver), eq(receiver, address())]
+    or                          // [or(eq(receiver, address()), iszero(receiver))]
+    iszero                      // [iszero(or(eq(receiver, address()), iszero(receiver)))]
+    REQUIRE(0x1e4ec46b)         // []
+    // returns:                    []
+}
+
+#define macro _CREDIT() = takes(3) returns(0) {
+    // takes:                      [amount, id, owner]
+    BALANCE_SLOT()              // [amount, slot]
+    dup1                        // [amount, slot, slot]
+    sload                       // [amount, slot, bal]
+    swap2                       // [bal, slot, amount]
+    dup3                        // [bal, slot, amount, bal]
+    add                         // [bal, slot, updated]
+    swap2                       // [updated, slot, bal]
+    dup3                        // [updated, slot, bal, updated]
+    lt                          // [updated, slot, lt(updated, bal)]
+    PANIC_IF(0x11)              // [updated, slot]
+    sstore                      // []
+    // returns:                    []
+}
+
+#define macro _DEBIT() = takes(3) returns(0) {
+    // takes:                      [amount, id, owner]
+    BALANCE_SLOT()              // [amount, slot]
+    dup1                        // [amount, slot, slot]
+    sload                       // [amount, slot, bal]
+    dup3                        // [amount, slot, bal, amount]
+    dup2                        // [amount, slot, bal, amount, bal]
+    sub                         // [amount, slot, bal, sub(bal, amount)]
+    swap3                       // [sub(bal, amount), slot, bal, amount]
+    gt                          // [sub(bal, amount), slot, gt(amount, bal)]
+    iszero                      // [sub(bal, amount), slot, iszero(gt(amount, bal))]
+    REQUIRE(0xf4d678b8)         // [sub(bal, amount), slot]
+    sstore                      // []
+    // returns:                    []
+}
+
+#define macro _EMIT_TRANSFER() = takes(4) returns(0) {
+    // takes:                      [amount, id, receiver, sender]
+    swap1                       // [amount, id, sender, receiver]
+    swap2                       // [amount, receiver, sender, id]
+    swap3                       // [id, receiver, sender, amount]
+    caller                      // [id, receiver, sender, amount, caller()]
+    0x0                         // [id, receiver, sender, amount, caller(), 0x0]
+    mstore                      // [id, receiver, sender, amount]
+    0x20                        // [id, receiver, sender, amount, 0x20]
+    mstore                      // [id, receiver, sender]
+    [TRANSFER_EVENT]            // [id, receiver, sender, TRANSFER_EVENT]
+    0x40                        // [id, receiver, sender, TRANSFER_EVENT, 0x40]
+    0x0                         // [id, receiver, sender, TRANSFER_EVENT, 0x40, 0x0]
+    log4                        // []
+    // returns:                    []
+}
+
+#define macro _PULL() = takes(2) returns(1) {
+    // takes:                      [amount, token]
+    dup1                        // [amount, token, token]
+    _SELF_BALANCE()             // [amount, token, before]
+    swap1                       // [amount, before, token]
+    dup3                        // [amount, before, token, amount]
+    dup2                        // [amount, before, token, amount, token]
+    _TRANSFER_FROM_CALLER()     // [amount, before, token]
+    _SELF_BALANCE()             // [amount, before, afterPull]
+    dup1                        // [amount, before, afterPull, afterPull]
+    dup3                        // [amount, before, afterPull, afterPull, before]
+    gt                          // [amount, before, afterPull, gt(before, afterPull)]
+    PANIC_IF(0x11)              // [amount, before, afterPull]
+    sub                         // [amount, delta]
+    dup1                        // [amount, delta, delta]
+    REQUIRE(0x98fb561)          // [amount, delta]
+    MIN()                       // [received]
+    // returns:                    [received]
+}
+
+#define macro _SELF_BALANCE() = takes(1) returns(1) {
+    // takes:                      [token]
+    0x20                        // [token, 0x20]
+    0x24                        // [token, 0x20, 0x24]
+    0x10                        // [token, 0x20, 0x24, 0x10]
+    0x20                        // [token, 0x20, 0x24, 0x10, 0x20]
+    swap4                       // [0x20, 0x20, 0x24, 0x10, token]
+    gas                         // [0x20, 0x20, 0x24, 0x10, token, gas()]
+    address                     // [0x20, 0x20, 0x24, 0x10, token, gas(), address()]
+    0x14                        // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14]
+    0x70a08231000000000000000000000000
+    //                             [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, 0x70a08231000000000000000000000000]
+    0x0                         // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, 0x70a08231000000000000000000000000, 0x0]
+    mstore                      // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14]
+    mstore                      // [0x20, 0x20, 0x24, 0x10, token, gas()]
+    staticcall                  // [ok]
+    returndatasize              // [ok, returndatasize()]
+    0x1f                        // [ok, returndatasize(), 0x1f]
+    lt                          // [ok, lt(0x1f, returndatasize())]
+    and                         // [and(lt(0x1f, returndatasize()), ok)]
+    REQUIRE(0x90156b69)         // []
+    0x20                        // [0x20]
+    mload                       // [amount]
+    // returns:                    [amount]
+}
+
+#define macro _TRANSFER_FROM_CALLER() = takes(2) returns(0) {
+    // takes:                      [amount, token]
+    0x64                        // [amount, token, 0x64]
+    0x1c                        // [amount, token, 0x64, 0x1c]
+    0x23b872dd000000000000000000000000
+    //                             [amount, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000]
+    0x20                        // [amount, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0x20]
+    swap5                       // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, amount]
+    0x60                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, amount, 0x60]
+    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000]
+    0xc                         // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc]
+    caller                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller()]
+    0x60                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60]
+    address                     // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60, address()]
+    0x40                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60, address(), 0x40]
+    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60]
+    shl                         // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, shl(0x60, caller())]
+    0x2c                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, shl(0x60, caller()), 0x2c]
+    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc]
+    mstore                      // [0x20, token, 0x64, 0x1c]
+    0x0                         // [0x20, token, 0x64, 0x1c, 0x0]
+    0x0                         // [0x20, token, 0x64, 0x1c, 0x0, 0x0]
+    swap4                       // [0x20, 0x0, 0x64, 0x1c, 0x0, token]
+    gas                         // [0x20, 0x0, 0x64, 0x1c, 0x0, token, gas()]
+    call                        // [ok]
+    0x0                         // [ok, 0x0]
+    mload                       // [ok, mload(0x0)]
+    0x1                         // [ok, mload(0x0), 0x1]
+    eq                          // [ok, eq(0x1, mload(0x0))]
+    returndatasize              // [ok, eq(0x1, mload(0x0)), returndatasize()]
+    iszero                      // [ok, eq(0x1, mload(0x0)), iszero(returndatasize())]
+    or                          // [ok, or(iszero(returndatasize()), eq(0x1, mload(0x0)))]
+    and                         // [and(or(iszero(returndatasize()), eq(0x1, mload(0x0))), ok)]
+    REQUIRE(0x7939f424)         // []
+    // returns:                    []
+}
+// balls-insert-end
+
+
+// balls-insert-start
+#define macro ADD_LIQUIDITY() = takes(0) returns(0) {
+    // takes:                      []
+    0x60                        // [0x60]
+    0x0                         // [0x60, 0x0]
+    0x24                        // [0x60, 0x0, 0x24]
+    calldataload                // [0x60, 0x0, token1]
+    0x4                         // [0x60, 0x0, token1, 0x4]
+    calldataload                // [0x60, 0x0, token1, token0]
+    0x64                        // [0x60, 0x0, token1, token0, 0x64]
+    calldataload                // [0x60, 0x0, token1, token0, calldataload(0x64)]
+    0x44                        // [0x60, 0x0, token1, token0, calldataload(0x64), 0x44]
+    calldataload                // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44)]
+    dup4                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1]
+    dup4                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
+    timestamp                   // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp()]
+    0xc4                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    calldatasize                // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, calldatasize()]
+    0xe4                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, calldatasize(), 0xe4]
+    gt                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize())]
+    dup8                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), token0]
+    dup10                       // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), token0, token1]
+    or                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), or(token1, token0)]
+    0xa0                        // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), or(token1, token0), 0xa0]
+    shr                         // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), shr(0xa0, or(token1, token0))]
+    or                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, or(shr(0xa0, or(token1, token0)), gt(0xe4, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    LOCK()                      // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    calldataload                // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
+    lt                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
+    iszero                      // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
+    REQUIRE(0x203d82d8)         // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
+    _ADD_PREPARE()              // [0x60, 0x0, token1, token0]
+    _PULL_PAIRED()              // [0x60, 0x0]
+    _FINISH_ADD()               // [0x60, 0x0]
+    UNLOCK()                    // [0x60, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro ADD_LIQUIDITY_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x60                        // [0x60]
+    0x0                         // [0x60, 0x0]
+    caller                      // [0x60, 0x0, caller()]
+    0x24                        // [0x60, 0x0, caller(), 0x24]
+    calldataload                // [0x60, 0x0, caller(), token1]
+    0x4                         // [0x60, 0x0, caller(), token1, 0x4]
+    calldataload                // [0x60, 0x0, caller(), token1, token0]
+    0x120                       // [0x60, 0x0, caller(), token1, token0, 0x120]
+    0x64                        // [0x60, 0x0, caller(), token1, token0, 0x120, 0x64]
+    calldataload                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64)]
+    0x44                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), 0x44]
+    calldataload                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44)]
+    dup5                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1]
+    dup5                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
+    timestamp                   // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp()]
+    0xc4                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    calldatasize                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, calldatasize()]
+    0xe4                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, calldatasize(), 0xe4]
+    gt                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize())]
+    dup9                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), token0]
+    dup11                       // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), token0, token1]
+    or                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), or(token1, token0)]
+    0xa0                        // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), or(token1, token0), 0xa0]
+    shr                         // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, gt(0xe4, calldatasize()), shr(0xa0, or(token1, token0))]
+    or                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4, or(shr(0xa0, or(token1, token0)), gt(0xe4, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    CHECK_UNLOCKED()            // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xc4]
+    calldataload                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
+    lt                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
+    iszero                      // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
+    REQUIRE(0x203d82d8)         // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
+    _ADD_PREPARE()              // [0x60, 0x0, caller(), token1, token0, 0x120]
+    mload                       // [0x60, 0x0, caller(), token1, token0, mload(0x120)]
+    swap1                       // [0x60, 0x0, caller(), token1, mload(0x120), token0]
+    caller                      // [0x60, 0x0, caller(), token1, mload(0x120), token0, caller()]
+    _DEBIT()                    // [0x60, 0x0, caller(), token1]
+    0x140                       // [0x60, 0x0, caller(), token1, 0x140]
+    mload                       // [0x60, 0x0, caller(), token1, mload(0x140)]
+    swap2                       // [0x60, 0x0, mload(0x140), token1, caller()]
+    _DEBIT()                    // [0x60, 0x0]
+    _FINISH_ADD()               // [0x60, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro REMOVE_LIQUIDITY() = takes(0) returns(0) {
+    // takes:                      []
+    0x24                        // [0x24]
+    calldataload                // [token1]
+    0x4                         // [token1, 0x4]
+    calldataload                // [token1, token0]
+    caller                      // [token1, token0, caller()]
+    0x120                       // [token1, token0, caller(), 0x120]
+    0x84                        // [token1, token0, caller(), 0x120, 0x84]
+    calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84)]
+    0x64                        // [token1, token0, caller(), 0x120, calldataload(0x84), 0x64]
+    calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64)]
+    0x44                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), 0x44]
+    calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44)]
+    dup7                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1]
+    dup7                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    timestamp                   // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp()]
+    0xa4                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    calldatasize                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, calldatasize()]
+    0xc4                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, calldatasize(), 0xc4]
+    gt                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize())]
+    dup11                       // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), token0]
+    dup13                       // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), token0, token1]
+    or                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), or(token1, token0)]
+    0xa0                        // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), or(token1, token0), 0xa0]
+    shr                         // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), shr(0xa0, or(token1, token0))]
+    or                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, or(shr(0xa0, or(token1, token0)), gt(0xc4, calldatasize()))]
+    REVERT_EMPTY_IF()           // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    LOCK()                      // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
+    lt                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
+    iszero                      // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
+    REQUIRE(0x203d82d8)         // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    _REMOVE()                   // [token1, token0, caller(), 0x120]
+    mload                       // [token1, token0, caller(), mload(0x120)]
+    swap2                       // [token1, mload(0x120), caller(), token0]
+    ERC20_TRANSFER()            // [token1]
+    caller                      // [token1, caller()]
+    0x140                       // [token1, caller(), 0x140]
+    mload                       // [token1, caller(), mload(0x140)]
+    swap2                       // [mload(0x140), caller(), token1]
+    ERC20_TRANSFER()            // []
+    UNLOCK()                    // []
+    _RETURN_AMOUNTS()           // []
+    // returns:                    []
+}
+
+#define macro REMOVE_LIQUIDITY_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    caller                      // [caller()]
+    0x24                        // [caller(), 0x24]
+    calldataload                // [caller(), token1]
+    0x4                         // [caller(), token1, 0x4]
+    calldataload                // [caller(), token1, token0]
+    0x120                       // [caller(), token1, token0, 0x120]
+    0x84                        // [caller(), token1, token0, 0x120, 0x84]
+    calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84)]
+    0x64                        // [caller(), token1, token0, 0x120, calldataload(0x84), 0x64]
+    calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64)]
+    0x44                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), 0x44]
+    calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44)]
+    dup6                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1]
+    dup6                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    timestamp                   // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp()]
+    0xa4                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    calldatasize                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, calldatasize()]
+    0xc4                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, calldatasize(), 0xc4]
+    gt                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize())]
+    dup10                       // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), token0]
+    dup12                       // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), token0, token1]
+    or                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), or(token1, token0)]
+    0xa0                        // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), or(token1, token0), 0xa0]
+    shr                         // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, gt(0xc4, calldatasize()), shr(0xa0, or(token1, token0))]
+    or                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4, or(shr(0xa0, or(token1, token0)), gt(0xc4, calldatasize()))]
+    REVERT_EMPTY_IF()           // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    CHECK_UNLOCKED()            // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), 0xa4]
+    calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
+    lt                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
+    iszero                      // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
+    REQUIRE(0x203d82d8)         // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    _REMOVE()                   // [caller(), token1, token0, 0x120]
+    mload                       // [caller(), token1, token0, mload(0x120)]
+    swap1                       // [caller(), token1, mload(0x120), token0]
+    caller                      // [caller(), token1, mload(0x120), token0, caller()]
+    _CREDIT()                   // [caller(), token1]
+    0x140                       // [caller(), token1, 0x140]
+    mload                       // [caller(), token1, mload(0x140)]
+    swap2                       // [mload(0x140), token1, caller()]
+    _CREDIT()                   // []
+    _RETURN_AMOUNTS()           // []
+    // returns:                    []
+}
+
+#define macro _ADD_PREPARE() = takes(4) returns(0) {
+    // takes:                      [desired1, desired0, token1, token0]
+    [MASK112]                   // [desired1, desired0, token1, token0, MASK112]
+    dup5                        // [desired1, desired0, token1, token0, MASK112, desired1]
+    dup5                        // [desired1, desired0, token1, token0, MASK112, desired1, desired0]
+    or                          // [desired1, desired0, token1, token0, MASK112, or(desired0, desired1)]
+    gt                          // [desired1, desired0, token1, token0, gt(or(desired0, desired1), MASK112)]
+    iszero                      // [desired1, desired0, token1, token0, iszero(gt(or(desired0, desired1), MASK112))]
+    REQUIRE(0x35278d12)         // [desired1, desired0, token1, token0]
+    _SORTED_POOL_ID()           // [desired1, desired0, id]
+    _LOAD_POOL()                // [desired1, desired0]
+    0xa4                        // [desired1, desired0, 0xa4]
+    swap2                       // [0xa4, desired0, desired1]
+    0x120                       // [0xa4, desired0, desired1, 0x120]
+    swap2                       // [0xa4, 0x120, desired1, desired0]
+    _OPTIMAL()                  // [0xa4]
+    calldataload                // [calldataload(0xa4)]
+    0x140                       // [calldataload(0xa4), 0x140]
+    0x120                       // [calldataload(0xa4), 0x140, 0x120]
+    mload                       // [calldataload(0xa4), 0x140, mload(0x120)]
+    0x84                        // [calldataload(0xa4), 0x140, mload(0x120), 0x84]
+    calldataload                // [calldataload(0xa4), 0x140, mload(0x120), calldataload(0x84)]
+    gt                          // [calldataload(0xa4), 0x140, gt(calldataload(0x84), mload(0x120))]
+    iszero                      // [calldataload(0xa4), 0x140, iszero(gt(calldataload(0x84), mload(0x120)))]
+    REQUIRE(0x7a1689ac)         // [calldataload(0xa4), 0x140]
+    mload                       // [calldataload(0xa4), mload(0x140)]
+    lt                          // [lt(mload(0x140), calldataload(0xa4))]
+    iszero                      // [iszero(lt(mload(0x140), calldataload(0xa4)))]
+    REQUIRE(0x79d1b9c9)         // []
+    // returns:                    []
+}
+
+#define macro _BURN() = takes(2) returns(0) {
+    // takes:                      [shares, id]
+    caller                      // [shares, id, caller()]
+    swap2                       // [caller(), id, shares]
+    0x100                       // [caller(), id, shares, 0x100]
+    dup2                        // [caller(), id, shares, 0x100, shares]
+    dup4                        // [caller(), id, shares, 0x100, shares, id]
+    caller                      // [caller(), id, shares, 0x100, shares, id, caller()]
+    _DEBIT()                    // [caller(), id, shares, 0x100]
+    mload                       // [caller(), id, shares, mload(0x100)]
+    0x120                       // [caller(), id, shares, mload(0x100), 0x120]
+    dup3                        // [caller(), id, shares, mload(0x100), 0x120, shares]
+    dup5                        // [caller(), id, shares, mload(0x100), 0x120, shares, id]
+    0x0                         // [caller(), id, shares, mload(0x100), 0x120, shares, id, 0x0]
+    caller                      // [caller(), id, shares, mload(0x100), 0x120, shares, id, 0x0, caller()]
+    _EMIT_TRANSFER()            // [caller(), id, shares, mload(0x100), 0x120]
+    mload                       // [caller(), id, shares, mload(0x100), amount0]
+    0x140                       // [caller(), id, shares, mload(0x100), amount0, 0x140]
+    mload                       // [caller(), id, shares, mload(0x100), amount0, amount1]
+    swap2                       // [caller(), id, shares, amount1, amount0, mload(0x100)]
+    dup2                        // [caller(), id, shares, amount1, amount0, mload(0x100), amount0]
+    0xa0                        // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, 0xa0]
+    mload                       // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0)]
+    dup6                        // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0), shares]
+    dup6                        // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0), shares, amount1]
+    0xc0                        // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0), shares, amount1, 0xc0]
+    mload                       // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0), shares, amount1, mload(0xc0)]
+    sub                         // [caller(), id, shares, amount1, amount0, mload(0x100), amount0, mload(0xa0), shares, sub(mload(0xc0), amount1)]
+    swap4                       // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0), shares, mload(0x100)]
+    sub                         // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0), sub(mload(0x100), shares)]
+    0x3                         // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0), sub(mload(0x100), shares), 0x3]
+    dup9                        // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0), sub(mload(0x100), shares), 0x3, id]
+    add                         // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0), sub(mload(0x100), shares), add(id, 0x3)]
+    sstore                      // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), amount0, mload(0xa0)]
+    sub                         // [caller(), id, shares, amount1, amount0, sub(mload(0xc0), amount1), sub(mload(0xa0), amount0)]
+    _UPDATE_POOL()              // [caller(), id, shares, amount1, amount0]
+    0x0                         // [caller(), id, shares, amount1, amount0, 0x0]
+    mstore                      // [caller(), id, shares, amount1]
+    0x20                        // [caller(), id, shares, amount1, 0x20]
+    mstore                      // [caller(), id, shares]
+    0x40                        // [caller(), id, shares, 0x40]
+    mstore                      // [caller(), id]
+    [BURN_EVENT]                // [caller(), id, BURN_EVENT]
+    0x60                        // [caller(), id, BURN_EVENT, 0x60]
+    0x0                         // [caller(), id, BURN_EVENT, 0x60, 0x0]
+    log3                        // []
+    // returns:                    []
+}
+
+#define macro _CREDIT_EXCESS() = takes(2) returns(0) {
+    // takes:                      [token, excess]
+    swap1                       // [excess, token]
+    caller                      // [excess, token, caller()]
+    0x0                         // [excess, token, caller(), 0x0]
+    dup4                        // [excess, token, caller(), 0x0, excess]
+    dup4                        // [excess, token, caller(), 0x0, excess, token]
+    caller                      // [excess, token, caller(), 0x0, excess, token, caller()]
+    _CREDIT()                   // [excess, token, caller(), 0x0]
+    _EMIT_TRANSFER()            // []
+    // returns:                    []
+}
+
+#define macro _FINISH_ADD() = takes(0) returns(0) {
+    // takes:                      []
+    _MINT_SHARES()              // []
+    0x120                       // [0x120]
+    mload                       // [amount0]
+    0x140                       // [amount0, 0x140]
+    mload                       // [amount0, amount1]
+    swap1                       // [amount1, amount0]
+    0xa0                        // [amount1, amount0, 0xa0]
+    mload                       // [amount1, amount0, mload(0xa0)]
+    0xc0                        // [amount1, amount0, mload(0xa0), 0xc0]
+    mload                       // [amount1, amount0, mload(0xa0), mload(0xc0)]
+    dup4                        // [amount1, amount0, mload(0xa0), mload(0xc0), amount1]
+    add                         // [amount1, amount0, mload(0xa0), add(amount1, mload(0xc0))]
+    swap1                       // [amount1, amount0, add(amount1, mload(0xc0)), mload(0xa0)]
+    dup3                        // [amount1, amount0, add(amount1, mload(0xc0)), mload(0xa0), amount0]
+    add                         // [amount1, amount0, add(amount1, mload(0xc0)), add(amount0, mload(0xa0))]
+    _UPDATE_POOL()              // [amount1, amount0]
+    0x0                         // [amount1, amount0, 0x0]
+    mstore                      // [amount1]
+    0x20                        // [amount1, 0x20]
+    mstore                      // []
+    caller                      // [caller()]
+    0x80                        // [caller(), 0x80]
+    0x160                       // [caller(), 0x80, 0x160]
+    mload                       // [caller(), 0x80, mload(0x160)]
+    0x40                        // [caller(), 0x80, mload(0x160), 0x40]
+    mstore                      // [caller(), 0x80]
+    mload                       // [caller(), mload(0x80)]
+    [MINT_EVENT]                // [caller(), mload(0x80), MINT_EVENT]
+    0x60                        // [caller(), mload(0x80), MINT_EVENT, 0x60]
+    0x0                         // [caller(), mload(0x80), MINT_EVENT, 0x60, 0x0]
+    log3                        // []
+    // returns:                    []
+}
+
+#define macro _LOAD_POOL() = takes(1) returns(0) {
+    // takes:                      [id]
+    dup1                        // [id, id]
+    sload                       // [id, packed]
+    0xe0                        // [id, packed, 0xe0]
+    [MASK112]                   // [id, packed, 0xe0, MASK112]
+    dup3                        // [id, packed, 0xe0, MASK112, packed]
+    0x70                        // [id, packed, 0xe0, MASK112, packed, 0x70]
+    shr                         // [id, packed, 0xe0, MASK112, shr(0x70, packed)]
+    and                         // [id, packed, 0xe0, and(shr(0x70, packed), MASK112)]
+    0xc0                        // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0]
+    [MASK112]                   // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, MASK112]
+    dup5                        // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, MASK112, packed]
+    and                         // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, and(packed, MASK112)]
+    0xa0                        // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, and(packed, MASK112), 0xa0]
+    dup7                        // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, and(packed, MASK112), 0xa0, id]
+    0x80                        // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, and(packed, MASK112), 0xa0, id, 0x80]
+    mstore                      // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0, and(packed, MASK112), 0xa0]
+    mstore                      // [id, packed, 0xe0, and(shr(0x70, packed), MASK112), 0xc0]
+    mstore                      // [id, packed, 0xe0]
+    shr                         // [id, shr(0xe0, packed)]
+    0xe0                        // [id, shr(0xe0, packed), 0xe0]
+    mstore                      // [id]
+    0x3                         // [id, 0x3]
+    add                         // [add(0x3, id)]
+    sload                       // [sload(add(0x3, id))]
+    0x100                       // [sload(add(0x3, id)), 0x100]
+    mstore                      // []
+    // returns:                    []
+}
+
+#define macro _MINT_FIRST() = takes(0) returns(0) {
+    // takes:                      []
+    [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY]
+    0x80                        // [MINIMUM_LIQUIDITY, 0x80]
+    mload                       // [MINIMUM_LIQUIDITY, id]
+    0x0                         // [MINIMUM_LIQUIDITY, id, 0x0]
+    0x0                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0]
+    [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY]
+    dup4                        // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id]
+    0x0                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0]
+    [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY]
+    0x100                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100]
+    [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY]
+    0x120                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
+    dup10                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id]
+    0xffffffffffffffffffffffffffffffffffffffff
+    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id, 0xffffffffffffffffffffffffffffffffffffffff]
+    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, lt(0xffffffffffffffffffffffffffffffffffffffff, id)]
+    REQUIRE(0xea27a58b)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
+    mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120)]
+    0x140                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), 0x140]
+    mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), mload(0x140)]
+    mul                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mul(mload(0x140), mload(0x120))]
+    SQRT()                      // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
+    dup1                        // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root]
+    [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root, MINIMUM_LIQUIDITY]
+    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, lt(MINIMUM_LIQUIDITY, root)]
+    REQUIRE(0xd226f9d4)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
+    sub                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY)]
+    0x160                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY), 0x160]
+    mstore                      // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100]
+    mstore                      // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0]
+    _CREDIT()                   // [MINIMUM_LIQUIDITY, id, 0x0, 0x0]
+    _EMIT_TRANSFER()            // []
+    // returns:                    []
+}
+
+#define macro _MINT_NEXT() = takes(0) returns(0) {
+    // takes:                      []
+    0x100                       // [0x100]
+    mload                       // [supply]
+    0x140                       // [supply, 0x140]
+    dup2                        // [supply, 0x140, supply]
+    0x120                       // [supply, 0x140, supply, 0x120]
+    mload                       // [supply, 0x140, supply, mload(0x120)]
+    _MULC()                     // [supply, 0x140, _MULC<>(mload(0x120), supply)]
+    swap2                       // [_MULC<>(mload(0x120), supply), 0x140, supply]
+    0xa0                        // [_MULC<>(mload(0x120), supply), 0x140, supply, 0xa0]
+    mload                       // [_MULC<>(mload(0x120), supply), 0x140, supply, mload(0xa0)]
+    swap2                       // [_MULC<>(mload(0x120), supply), mload(0xa0), supply, 0x140]
+    mload                       // [_MULC<>(mload(0x120), supply), mload(0xa0), supply, mload(0x140)]
+    _MULC()                     // [_MULC<>(mload(0x120), supply), mload(0xa0), _MULC<>(mload(0x140), supply)]
+    0xc0                        // [_MULC<>(mload(0x120), supply), mload(0xa0), _MULC<>(mload(0x140), supply), 0xc0]
+    mload                       // [_MULC<>(mload(0x120), supply), mload(0xa0), _MULC<>(mload(0x140), supply), mload(0xc0)]
+    swap1                       // [_MULC<>(mload(0x120), supply), mload(0xa0), mload(0xc0), _MULC<>(mload(0x140), supply)]
+    div                         // [_MULC<>(mload(0x120), supply), mload(0xa0), shares1]
+    swap2                       // [shares1, mload(0xa0), _MULC<>(mload(0x120), supply)]
+    div                         // [shares1, shares0]
+    MIN()                       // [shares]
+    0x160                       // [shares, 0x160]
+    dup2                        // [shares, 0x160, shares]
+    REQUIRE(0xd226f9d4)         // [shares, 0x160]
+    mstore                      // []
+    // returns:                    []
+}
+
+#define macro _MINT_SHARES() = takes(0) returns(0) {
+    // takes:                      []
+    0x100                       // [0x100]
+    mload                       // [mload(0x100)]
+    FIRST_OR_NEXT()             // []
+    _MINT_TAIL()                // []
+    // returns:                    []
+}
+
+#define macro _MINT_TAIL() = takes(0) returns(0) {
+    // takes:                      []
+    0x80                        // [0x80]
+    mload                       // [id]
+    0x160                       // [id, 0x160]
+    mload                       // [id, shares]
+    swap1                       // [shares, id]
+    caller                      // [shares, id, caller()]
+    0x100                       // [shares, id, caller(), 0x100]
+    mload                       // [shares, id, caller(), supply]
+    dup4                        // [shares, id, caller(), supply, shares]
+    dup2                        // [shares, id, caller(), supply, shares, supply]
+    add                         // [shares, id, caller(), supply, updated]
+    swap1                       // [shares, id, caller(), updated, supply]
+    dup2                        // [shares, id, caller(), updated, supply, updated]
+    lt                          // [shares, id, caller(), updated, lt(updated, supply)]
+    PANIC_IF(0x11)              // [shares, id, caller(), updated]
+    dup3                        // [shares, id, caller(), updated, id]
+    0x3                         // [shares, id, caller(), updated, id, 0x3]
+    add                         // [shares, id, caller(), updated, add(0x3, id)]
+    sstore                      // [shares, id, caller()]
+    0x0                         // [shares, id, caller(), 0x0]
+    dup4                        // [shares, id, caller(), 0x0, shares]
+    dup4                        // [shares, id, caller(), 0x0, shares, id]
+    caller                      // [shares, id, caller(), 0x0, shares, id, caller()]
+    _CREDIT()                   // [shares, id, caller(), 0x0]
+    _EMIT_TRANSFER()            // []
+    // returns:                    []
+}
+
+#define macro _MULC() = takes(2) returns(1) {
+    // takes:                      [y, x]
+    dup2                        // [y, x, y]
+    swap1                       // [y, y, x]
+    dup1                        // [y, y, x, x]
+    dup4                        // [y, y, x, x, y]
+    mul                         // [y, y, x, z]
+    swap3                       // [z, y, x, y]
+    dup4                        // [z, y, x, y, z]
+    div                         // [z, y, x, div(z, y)]
+    eq                          // [z, y, eq(div(z, y), x)]
+    iszero                      // [z, y, iszero(eq(div(z, y), x))]
+    mul                         // [z, mul(iszero(eq(div(z, y), x)), y)]
+    PANIC_IF(0x11)              // [z]
+    // returns:                    [z]
+}
+
+#define macro _OPTIMAL() = takes(3) returns(0) {
+    // takes:                      [out, desired1, desired0]
+    0xa0                        // [out, desired1, desired0, 0xa0]
+    mload                       // [out, desired1, desired0, reserve0]
+    0xc0                        // [out, desired1, desired0, reserve0, 0xc0]
+    mload                       // [out, desired1, desired0, reserve0, reserve1]
+    dup2                        // [out, desired1, desired0, reserve0, reserve1, reserve0]
+    dup2                        // [out, desired1, desired0, reserve0, reserve1, reserve0, reserve1]
+    dup5                        // [out, desired1, desired0, reserve0, reserve1, reserve0, reserve1, desired0]
+    mul                         // [out, desired1, desired0, reserve0, reserve1, reserve0, mul(desired0, reserve1)]
+    div                         // [out, desired1, desired0, reserve0, reserve1, amount1Optimal]
+    swap2                       // [out, desired1, desired0, amount1Optimal, reserve1, reserve0]
+    dup5                        // [out, desired1, desired0, amount1Optimal, reserve1, reserve0, desired1]
+    mul                         // [out, desired1, desired0, amount1Optimal, reserve1, mul(desired1, reserve0)]
+    div                         // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1)]
+    0x100                       // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), 0x100]
+    mload                       // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply]
+    dup1                        // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, supply]
+    iszero                      // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, iszero(supply)]
+    dup6                        // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, iszero(supply), desired1]
+    dup5                        // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, iszero(supply), desired1, amount1Optimal]
+    gt                          // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, iszero(supply), gt(amount1Optimal, desired1)]
+    iszero                      // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, iszero(supply), iszero(gt(amount1Optimal, desired1))]
+    or                          // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), supply, useFirst]
+    swap1                       // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, supply]
+    0x0                         // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, supply, 0x0]
+    lt                          // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, lt(0x0, supply)]
+    dup2                        // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, lt(0x0, supply), useFirst]
+    and                         // [out, desired1, desired0, amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, and(useFirst, lt(0x0, supply))]
+    swap4                       // [out, desired1, and(useFirst, lt(0x0, supply)), amount1Optimal, div(mul(desired1, reserve0), reserve1), useFirst, desired0]
+    TERNARY()                   // [out, desired1, and(useFirst, lt(0x0, supply)), amount1Optimal, TERNARY<>(desired0, useFirst, div(mul(desired1, reserve0), reserve1))]
+    dup5                        // [out, desired1, and(useFirst, lt(0x0, supply)), amount1Optimal, TERNARY<>(desired0, useFirst, div(mul(desired1, reserve0), reserve1)), out]
+    mstore                      // [out, desired1, and(useFirst, lt(0x0, supply)), amount1Optimal]
+    TERNARY()                   // [out, TERNARY<>(amount1Optimal, and(useFirst, lt(0x0, supply)), desired1)]
+    swap1                       // [TERNARY<>(amount1Optimal, and(useFirst, lt(0x0, supply)), desired1), out]
+    0x20                        // [TERNARY<>(amount1Optimal, and(useFirst, lt(0x0, supply)), desired1), out, 0x20]
+    add                         // [TERNARY<>(amount1Optimal, and(useFirst, lt(0x0, supply)), desired1), add(0x20, out)]
+    mstore                      // []
+    // returns:                    []
+}
+
+#define macro _PULL_PAIRED() = takes(2) returns(0) {
+    // takes:                      [token1, token0]
+    0x120                       // [token1, token0, 0x120]
+    mload                       // [token1, token0, amount0]
+    swap1                       // [token1, amount0, token0]
+    0x140                       // [token1, amount0, token0, 0x140]
+    mload                       // [token1, amount0, token0, amount1]
+    dup3                        // [token1, amount0, token0, amount1, amount0]
+    dup2                        // [token1, amount0, token0, amount1, amount0, amount1]
+    swap3                       // [token1, amount0, amount1, amount1, amount0, token0]
+    _PULL()                     // [token1, amount0, amount1, amount1, received0]
+    swap4                       // [received0, amount0, amount1, amount1, token1]
+    _PULL()                     // [received0, amount0, amount1, received1]
+    dup1                        // [received0, amount0, amount1, received1, received1]
+    0x140                       // [received0, amount0, amount1, received1, received1, 0x140]
+    dup6                        // [received0, amount0, amount1, received1, received1, 0x140, received0]
+    0x120                       // [received0, amount0, amount1, received1, received1, 0x140, received0, 0x120]
+    mstore                      // [received0, amount0, amount1, received1, received1, 0x140]
+    mstore                      // [received0, amount0, amount1, received1]
+    eq                          // [received0, amount0, eq(received1, amount1)]
+    swap2                       // [eq(received1, amount1), amount0, received0]
+    eq                          // [eq(received1, amount1), eq(received0, amount0)]
+    and                         // [and(eq(received0, amount0), eq(received1, amount1))]
+    0x100                       // [and(eq(received0, amount0), eq(received1, amount1)), 0x100]
+    mload                       // [and(eq(received0, amount0), eq(received1, amount1)), mload(0x100)]
+    iszero                      // [and(eq(received0, amount0), eq(received1, amount1)), iszero(mload(0x100))]
+    or                          // [skip]
+    REPAIR_UNLESS()             // []
+    // returns:                    []
+}
+
+#define macro _REMOVE() = takes(5) returns(0) {
+    // takes:                      [min1, min0, shares, token1, token0]
+    swap2                       // [min1, min0, token0, token1, shares]
+    swap4                       // [shares, min0, token0, token1, min1]
+    swap2                       // [shares, min0, min1, token1, token0]
+    _SORTED_POOL_ID()           // [shares, min0, min1, id]
+    swap2                       // [shares, id, min1, min0]
+    dup4                        // [shares, id, min1, min0, shares]
+    dup4                        // [shares, id, min1, min0, shares, id]
+    _LOAD_POOL()                // [shares, id, min1, min0, shares]
+    _REMOVE_AMOUNTS()           // [shares, id]
+    _BURN()                     // []
+    // returns:                    []
+}
+
+#define macro _REMOVE_AMOUNTS() = takes(3) returns(0) {
+    // takes:                      [min1, min0, shares]
+    0x100                       // [min1, min0, shares, 0x100]
+    mload                       // [min1, min0, shares, supply]
+    dup1                        // [min1, min0, shares, supply, supply]
+    0xa0                        // [min1, min0, shares, supply, supply, 0xa0]
+    dup3                        // [min1, min0, shares, supply, supply, 0xa0, supply]
+    REQUIRE(0x749383ad)         // [min1, min0, shares, supply, supply, 0xa0]
+    mload                       // [min1, min0, shares, supply, supply, mload(0xa0)]
+    dup4                        // [min1, min0, shares, supply, supply, mload(0xa0), shares]
+    _MULC()                     // [min1, min0, shares, supply, supply, _MULC<>(shares, mload(0xa0))]
+    div                         // [min1, min0, shares, supply, amount0]
+    swap2                       // [min1, min0, amount0, supply, shares]
+    0xc0                        // [min1, min0, amount0, supply, shares, 0xc0]
+    mload                       // [min1, min0, amount0, supply, shares, mload(0xc0)]
+    swap1                       // [min1, min0, amount0, supply, mload(0xc0), shares]
+    _MULC()                     // [min1, min0, amount0, supply, _MULC<>(shares, mload(0xc0))]
+    div                         // [min1, min0, amount0, amount1]
+    swap2                       // [min1, amount1, amount0, min0]
+    0x0                         // [min1, amount1, amount0, min0, 0x0]
+    dup3                        // [min1, amount1, amount0, min0, 0x0, amount0]
+    0x120                       // [min1, amount1, amount0, min0, 0x0, amount0, 0x120]
+    mstore                      // [min1, amount1, amount0, min0, 0x0]
+    dup3                        // [min1, amount1, amount0, min0, 0x0, amount0]
+    gt                          // [min1, amount1, amount0, min0, gt(amount0, 0x0)]
+    0x0                         // [min1, amount1, amount0, min0, gt(amount0, 0x0), 0x0]
+    dup5                        // [min1, amount1, amount0, min0, gt(amount0, 0x0), 0x0, amount1]
+    gt                          // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0)]
+    dup5                        // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0), amount1]
+    0x140                       // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0), amount1, 0x140]
+    mstore                      // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0)]
+    and                         // [min1, amount1, amount0, min0, and(gt(amount1, 0x0), gt(amount0, 0x0))]
+    REQUIRE(0x749383ad)         // [min1, amount1, amount0, min0]
+    gt                          // [min1, amount1, gt(min0, amount0)]
+    iszero                      // [min1, amount1, iszero(gt(min0, amount0))]
+    REQUIRE(0x7a1689ac)         // [min1, amount1]
+    lt                          // [lt(amount1, min1)]
+    iszero                      // [iszero(lt(amount1, min1))]
+    REQUIRE(0x79d1b9c9)         // []
+    // returns:                    []
+}
+
+#define macro _REPAIR() = takes(0) returns(0) {
+    // takes:                      []
+    0x24                        // [0x24]
+    calldataload                // [calldataload(0x24)]
+    0x120                       // [calldataload(0x24), 0x120]
+    mload                       // [calldataload(0x24), received0]
+    0x140                       // [calldataload(0x24), received0, 0x140]
+    mload                       // [calldataload(0x24), received0, received1]
+    0x120                       // [calldataload(0x24), received0, received1, 0x120]
+    dup2                        // [calldataload(0x24), received0, received1, 0x120, received1]
+    dup4                        // [calldataload(0x24), received0, received1, 0x120, received1, received0]
+    _OPTIMAL()                  // [calldataload(0x24), received0, received1]
+    0x4                         // [calldataload(0x24), received0, received1, 0x4]
+    calldataload                // [calldataload(0x24), received0, received1, calldataload(0x4)]
+    0x120                       // [calldataload(0x24), received0, received1, calldataload(0x4), 0x120]
+    mload                       // [calldataload(0x24), received0, received1, calldataload(0x4), paired0]
+    0x140                       // [calldataload(0x24), received0, received1, calldataload(0x4), paired0, 0x140]
+    mload                       // [calldataload(0x24), received0, received1, calldataload(0x4), paired0, paired1]
+    swap4                       // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
+    dup5                        // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, paired1]
+    0xa4                        // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, paired1, 0xa4]
+    calldataload                // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, paired1, calldataload(0xa4)]
+    gt                          // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, gt(calldataload(0xa4), paired1)]
+    iszero                      // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
+    dup3                        // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), paired0]
+    0x84                        // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), paired0, 0x84]
+    calldataload                // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), paired0, calldataload(0x84)]
+    gt                          // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), gt(calldataload(0x84), paired0)]
+    iszero                      // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), iszero(gt(calldataload(0x84), paired0))]
+    REQUIRE(0x7a1689ac)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
+    REQUIRE(0x79d1b9c9)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
+    sub                         // [calldataload(0x24), paired1, received1, calldataload(0x4), sub(received0, paired0)]
+    CREDIT_EXCESS_IF_ANY()      // [calldataload(0x24), paired1, received1]
+    sub                         // [calldataload(0x24), sub(received1, paired1)]
+    CREDIT_EXCESS_IF_ANY()      // []
+    // returns:                    []
+}
+
+#define macro _RETURN_AMOUNTS() = takes(0) returns(0) {
+    // takes:                      []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    0x140                       // [0x40, 0x0, 0x140]
+    0x120                       // [0x40, 0x0, 0x140, 0x120]
+    mload                       // [0x40, 0x0, 0x140, mload(0x120)]
+    0x0                         // [0x40, 0x0, 0x140, mload(0x120), 0x0]
+    mstore                      // [0x40, 0x0, 0x140]
+    mload                       // [0x40, 0x0, mload(0x140)]
+    0x20                        // [0x40, 0x0, mload(0x140), 0x20]
+    mstore                      // [0x40, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro _SORTED_POOL_ID() = takes(2) returns(1) {
+    // takes:                      [token1, token0]
+    0x0                         // [token1, token0, 0x0]
+    0x0                         // [token1, token0, 0x0, 0x0]
+    dup3                        // [token1, token0, 0x0, 0x0, token0]
+    gt                          // [token1, token0, 0x0, gt(token0, 0x0)]
+    dup4                        // [token1, token0, 0x0, gt(token0, 0x0), token1]
+    dup4                        // [token1, token0, 0x0, gt(token0, 0x0), token1, token0]
+    lt                          // [token1, token0, 0x0, gt(token0, 0x0), lt(token0, token1)]
+    and                         // [token1, token0, 0x0, and(lt(token0, token1), gt(token0, 0x0))]
+    REQUIRE(0x8c8854ea)         // [token1, token0, 0x0]
+    mstore                      // [token1]
+    0x20                        // [token1, 0x20]
+    mstore                      // []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    sha3                        // [id]
+    // returns:                    [id]
+}
+
+#define macro _TWAP() = takes(1) returns(0) {
+    // takes:                      [elapsed]
+    dup1                        // [elapsed, elapsed]
+    0x80                        // [elapsed, elapsed, 0x80]
+    mload                       // [elapsed, elapsed, id]
+    0xa0                        // [elapsed, elapsed, id, 0xa0]
+    mload                       // [elapsed, elapsed, id, reserve0]
+    0x1                         // [elapsed, elapsed, id, reserve0, 0x1]
+    dup3                        // [elapsed, elapsed, id, reserve0, 0x1, id]
+    add                         // [elapsed, elapsed, id, reserve0, slot0]
+    0xc0                        // [elapsed, elapsed, id, reserve0, slot0, 0xc0]
+    mload                       // [elapsed, elapsed, id, reserve0, slot0, reserve1]
+    swap3                       // [elapsed, elapsed, reserve1, reserve0, slot0, id]
+    0x2                         // [elapsed, elapsed, reserve1, reserve0, slot0, id, 0x2]
+    add                         // [elapsed, elapsed, reserve1, reserve0, slot0, slot1]
+    swap5                       // [slot1, elapsed, reserve1, reserve0, slot0, elapsed]
+    dup3                        // [slot1, elapsed, reserve1, reserve0, slot0, elapsed, reserve0]
+    dup5                        // [slot1, elapsed, reserve1, reserve0, slot0, elapsed, reserve0, reserve1]
+    0x70                        // [slot1, elapsed, reserve1, reserve0, slot0, elapsed, reserve0, reserve1, 0x70]
+    shl                         // [slot1, elapsed, reserve1, reserve0, slot0, elapsed, reserve0, shl(0x70, reserve1)]
+    div                         // [slot1, elapsed, reserve1, reserve0, slot0, elapsed, div(shl(0x70, reserve1), reserve0)]
+    mul                         // [slot1, elapsed, reserve1, reserve0, slot0, mul(div(shl(0x70, reserve1), reserve0), elapsed)]
+    dup2                        // [slot1, elapsed, reserve1, reserve0, slot0, mul(div(shl(0x70, reserve1), reserve0), elapsed), slot0]
+    sload                       // [slot1, elapsed, reserve1, reserve0, slot0, mul(div(shl(0x70, reserve1), reserve0), elapsed), sload(slot0)]
+    add                         // [slot1, elapsed, reserve1, reserve0, slot0, add(sload(slot0), mul(div(shl(0x70, reserve1), reserve0), elapsed))]
+    swap1                       // [slot1, elapsed, reserve1, reserve0, add(sload(slot0), mul(div(shl(0x70, reserve1), reserve0), elapsed)), slot0]
+    sstore                      // [slot1, elapsed, reserve1, reserve0]
+    0x70                        // [slot1, elapsed, reserve1, reserve0, 0x70]
+    shl                         // [slot1, elapsed, reserve1, shl(0x70, reserve0)]
+    div                         // [slot1, elapsed, div(shl(0x70, reserve0), reserve1)]
+    mul                         // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed)]
+    dup2                        // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed), slot1]
+    sload                       // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed), sload(slot1)]
+    add                         // [slot1, add(sload(slot1), mul(div(shl(0x70, reserve0), reserve1), elapsed))]
+    swap1                       // [add(sload(slot1), mul(div(shl(0x70, reserve0), reserve1), elapsed)), slot1]
+    sstore                      // []
+    // returns:                    []
+}
+
+#define macro _UPDATE_POOL() = takes(2) returns(0) {
+    // takes:                      [balance1, balance0]
+    0x80                        // [balance1, balance0, 0x80]
+    [MASK112]                   // [balance1, balance0, 0x80, MASK112]
+    dup4                        // [balance1, balance0, 0x80, MASK112, balance1]
+    dup4                        // [balance1, balance0, 0x80, MASK112, balance1, balance0]
+    or                          // [balance1, balance0, 0x80, MASK112, or(balance0, balance1)]
+    gt                          // [balance1, balance0, 0x80, gt(or(balance0, balance1), MASK112)]
+    iszero                      // [balance1, balance0, 0x80, iszero(gt(or(balance0, balance1), MASK112))]
+    REQUIRE(0x35278d12)         // [balance1, balance0, 0x80]
+    mload                       // [balance1, balance0, id]
+    swap2                       // [id, balance0, balance1]
+    0x70                        // [id, balance0, balance1, 0x70]
+    dup2                        // [id, balance0, balance1, 0x70, balance1]
+    0x20                        // [id, balance0, balance1, 0x70, balance1, 0x20]
+    dup5                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0]
+    0x0                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0]
+    0xe0                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, 0xe0]
+    mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0)]
+    timestamp                   // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0), timestamp()]
+    sub                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0))]
+    0xffffffff                  // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0)), 0xffffffff]
+    and                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed]
+    0xa0                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, 0xa0]
+    mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mload(0xa0)]
+    0xc0                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mload(0xa0), 0xc0]
+    mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mload(0xa0), mload(0xc0)]
+    mul                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mul(mload(0xc0), mload(0xa0))]
+    0x0                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mul(mload(0xc0), mload(0xa0)), 0x0]
+    lt                          // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, lt(0x0, mul(mload(0xc0), mload(0xa0)))]
+    0x0                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, lt(0x0, mul(mload(0xc0), mload(0xa0))), 0x0]
+    dup3                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, lt(0x0, mul(mload(0xc0), mload(0xa0))), 0x0, elapsed]
+    gt                          // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, lt(0x0, mul(mload(0xc0), mload(0xa0))), gt(elapsed, 0x0)]
+    and                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, and(gt(elapsed, 0x0), lt(0x0, mul(mload(0xc0), mload(0xa0))))]
+    TWAP_IF()                   // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0]
+    mstore                      // [id, balance0, balance1, 0x70, balance1, 0x20]
+    mstore                      // [id, balance0, balance1, 0x70]
+    shl                         // [id, balance0, shl(0x70, balance1)]
+    timestamp                   // [id, balance0, shl(0x70, balance1), timestamp()]
+    0xe0                        // [id, balance0, shl(0x70, balance1), timestamp(), 0xe0]
+    shl                         // [id, balance0, shl(0x70, balance1), shl(0xe0, timestamp())]
+    or                          // [id, balance0, or(shl(0xe0, timestamp()), shl(0x70, balance1))]
+    or                          // [id, or(or(shl(0xe0, timestamp()), shl(0x70, balance1)), balance0)]
+    dup2                        // [id, or(or(shl(0xe0, timestamp()), shl(0x70, balance1)), balance0), id]
+    sstore                      // [id]
+    [SYNC_EVENT]                // [id, SYNC_EVENT]
+    0x40                        // [id, SYNC_EVENT, 0x40]
+    0x0                         // [id, SYNC_EVENT, 0x40, 0x0]
+    log2                        // []
+    // returns:                    []
+}
+// balls-insert-end
+
+
+// balls-insert-start
+#define macro SWAP_EXACT_IN() = takes(0) returns(0) {
+    // takes:                      []
+    0x64                        // [0x64]
+    calldataload                // [receiver]
+    0x4                         // [receiver, 0x4]
+    calldataload                // [receiver, calldataload(0x4)]
+    0x24                        // [receiver, calldataload(0x4), 0x24]
+    add                         // [receiver, firstPos]
+    0xa4                        // [receiver, firstPos, 0xa4]
+    calldatasize                // [receiver, firstPos, 0xa4, calldatasize()]
+    lt                          // [receiver, firstPos, lt(calldatasize(), 0xa4)]
+    dup3                        // [receiver, firstPos, lt(calldatasize(), 0xa4), receiver]
+    0xa0                        // [receiver, firstPos, lt(calldatasize(), 0xa4), receiver, 0xa0]
+    shr                         // [receiver, firstPos, lt(calldatasize(), 0xa4), shr(0xa0, receiver)]
+    or                          // [receiver, firstPos, or(shr(0xa0, receiver), lt(calldatasize(), 0xa4))]
+    dup2                        // [receiver, firstPos, or(shr(0xa0, receiver), lt(calldatasize(), 0xa4)), firstPos]
+    _DECODE_PATH()              // [receiver, firstPos, lastPos]
+    0x24                        // [receiver, firstPos, lastPos, 0x24]
+    LOCK()                      // [receiver, firstPos, lastPos, 0x24]
+    calldataload                // [receiver, firstPos, lastPos, calldataload(0x24)]
+    dup4                        // [receiver, firstPos, lastPos, calldataload(0x24), receiver]
+    dup3                        // [receiver, firstPos, lastPos, calldataload(0x24), receiver, lastPos]
+    dup5                        // [receiver, firstPos, lastPos, calldataload(0x24), receiver, lastPos, firstPos]
+    0x84                        // [receiver, firstPos, lastPos, calldataload(0x24), receiver, lastPos, firstPos, 0x84]
+    calldataload                // [receiver, firstPos, lastPos, calldataload(0x24), receiver, lastPos, firstPos, calldataload(0x84)]
+    _CHECK_DEADLINE_AND_PATH()  // [receiver, firstPos, lastPos, calldataload(0x24), receiver]
+    _CHECK_TO()                 // [receiver, firstPos, lastPos, calldataload(0x24)]
+    dup3                        // [receiver, firstPos, lastPos, calldataload(0x24), firstPos]
+    LOAD_ADDRESS()              // [receiver, firstPos, lastPos, calldataload(0x24), LOAD_ADDRESS<>(firstPos)]
+    _PULL()                     // [receiver, firstPos, lastPos, received]
+    dup2                        // [receiver, firstPos, lastPos, received, lastPos]
+    swap3                       // [receiver, lastPos, lastPos, received, firstPos]
+    _ROUTE()                    // [receiver, lastPos, amountOut]
+    swap2                       // [amountOut, lastPos, receiver]
+    dup3                        // [amountOut, lastPos, receiver, amountOut]
+    swap2                       // [amountOut, amountOut, receiver, lastPos]
+    calldataload                // [amountOut, amountOut, receiver, calldataload(lastPos)]
+    ERC20_TRANSFER()            // [amountOut]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro SWAP_FROM_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    0x64                        // [firstPos, 0x64]
+    calldataload                // [firstPos, receiver]
+    0xa4                        // [firstPos, receiver, 0xa4]
+    calldatasize                // [firstPos, receiver, 0xa4, calldatasize()]
+    lt                          // [firstPos, receiver, lt(calldatasize(), 0xa4)]
+    dup2                        // [firstPos, receiver, lt(calldatasize(), 0xa4), receiver]
+    0xa0                        // [firstPos, receiver, lt(calldatasize(), 0xa4), receiver, 0xa0]
+    shr                         // [firstPos, receiver, lt(calldatasize(), 0xa4), shr(0xa0, receiver)]
+    or                          // [firstPos, receiver, or(shr(0xa0, receiver), lt(calldatasize(), 0xa4))]
+    dup3                        // [firstPos, receiver, or(shr(0xa0, receiver), lt(calldatasize(), 0xa4)), firstPos]
+    _DECODE_PATH()              // [firstPos, receiver, lastPos]
+    0x24                        // [firstPos, receiver, lastPos, 0x24]
+    calldataload                // [firstPos, receiver, lastPos, amountIn]
+    dup2                        // [firstPos, receiver, lastPos, amountIn, lastPos]
+    swap4                       // [lastPos, receiver, lastPos, amountIn, firstPos]
+    dup2                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn]
+    dup2                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos]
+    dup6                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver]
+    dup8                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver, lastPos]
+    dup5                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver, lastPos, firstPos]
+    0x84                        // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver, lastPos, firstPos, 0x84]
+    LOCK()                      // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver, lastPos, firstPos, 0x84]
+    calldataload                // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver, lastPos, firstPos, calldataload(0x84)]
+    _CHECK_DEADLINE_AND_PATH()  // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos, receiver]
+    _CHECK_TO()                 // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, firstPos]
+    LOAD_ADDRESS()              // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, LOAD_ADDRESS<>(firstPos)]
+    caller                      // [lastPos, receiver, lastPos, amountIn, firstPos, amountIn, LOAD_ADDRESS<>(firstPos), caller()]
+    _DEBIT()                    // [lastPos, receiver, lastPos, amountIn, firstPos]
+    _ROUTE()                    // [lastPos, receiver, amountOut]
+    swap1                       // [lastPos, amountOut, receiver]
+    dup2                        // [lastPos, amountOut, receiver, amountOut]
+    swap3                       // [amountOut, amountOut, receiver, lastPos]
+    calldataload                // [amountOut, amountOut, receiver, calldataload(lastPos)]
+    ERC20_TRANSFER()            // [amountOut]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro SWAP_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    callvalue                   // [firstPos, callvalue()]
+    0x84                        // [firstPos, callvalue(), 0x84]
+    calldatasize                // [firstPos, callvalue(), 0x84, calldatasize()]
+    lt                          // [firstPos, callvalue(), lt(calldatasize(), 0x84)]
+    or                          // [firstPos, or(lt(calldatasize(), 0x84), callvalue())]
+    dup2                        // [firstPos, or(lt(calldatasize(), 0x84), callvalue()), firstPos]
+    _DECODE_PATH()              // [firstPos, lastPos]
+    0x24                        // [firstPos, lastPos, 0x24]
+    calldataload                // [firstPos, lastPos, amountIn]
+    dup2                        // [firstPos, lastPos, amountIn, lastPos]
+    swap3                       // [lastPos, lastPos, amountIn, firstPos]
+    dup2                        // [lastPos, lastPos, amountIn, firstPos, amountIn]
+    dup2                        // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos]
+    dup6                        // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos, lastPos]
+    dup4                        // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos, lastPos, firstPos]
+    0x64                        // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos, lastPos, firstPos, 0x64]
+    CHECK_UNLOCKED()            // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos, lastPos, firstPos, 0x64]
+    calldataload                // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos, lastPos, firstPos, calldataload(0x64)]
+    _CHECK_DEADLINE_AND_PATH()  // [lastPos, lastPos, amountIn, firstPos, amountIn, firstPos]
+    LOAD_ADDRESS()              // [lastPos, lastPos, amountIn, firstPos, amountIn, LOAD_ADDRESS<>(firstPos)]
+    caller                      // [lastPos, lastPos, amountIn, firstPos, amountIn, LOAD_ADDRESS<>(firstPos), caller()]
+    _DEBIT()                    // [lastPos, lastPos, amountIn, firstPos]
+    _ROUTE()                    // [lastPos, amountOut]
+    dup1                        // [lastPos, amountOut, amountOut]
+    swap2                       // [amountOut, amountOut, lastPos]
+    calldataload                // [amountOut, amountOut, calldataload(lastPos)]
+    caller                      // [amountOut, amountOut, calldataload(lastPos), caller()]
+    _CREDIT()                   // [amountOut]
+    0x0                         // [amountOut, 0x0]
+    mstore                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro SWAP_TO_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    calldatasize                // [firstPos, calldatasize()]
+    0x84                        // [firstPos, calldatasize(), 0x84]
+    gt                          // [firstPos, gt(0x84, calldatasize())]
+    dup2                        // [firstPos, gt(0x84, calldatasize()), firstPos]
+    _DECODE_PATH()              // [firstPos, lastPos]
+    0x24                        // [firstPos, lastPos, 0x24]
+    calldataload                // [firstPos, lastPos, calldataload(0x24)]
+    dup3                        // [firstPos, lastPos, calldataload(0x24), firstPos]
+    dup3                        // [firstPos, lastPos, calldataload(0x24), firstPos, lastPos]
+    dup5                        // [firstPos, lastPos, calldataload(0x24), firstPos, lastPos, firstPos]
+    0x64                        // [firstPos, lastPos, calldataload(0x24), firstPos, lastPos, firstPos, 0x64]
+    LOCK()                      // [firstPos, lastPos, calldataload(0x24), firstPos, lastPos, firstPos, 0x64]
+    calldataload                // [firstPos, lastPos, calldataload(0x24), firstPos, lastPos, firstPos, calldataload(0x64)]
+    _CHECK_DEADLINE_AND_PATH()  // [firstPos, lastPos, calldataload(0x24), firstPos]
+    LOAD_ADDRESS()              // [firstPos, lastPos, calldataload(0x24), LOAD_ADDRESS<>(firstPos)]
+    _PULL()                     // [firstPos, lastPos, received]
+    dup2                        // [firstPos, lastPos, received, lastPos]
+    swap3                       // [lastPos, lastPos, received, firstPos]
+    _ROUTE()                    // [lastPos, amountOut]
+    dup1                        // [lastPos, amountOut, amountOut]
+    swap2                       // [amountOut, amountOut, lastPos]
+    calldataload                // [amountOut, amountOut, calldataload(lastPos)]
+    caller                      // [amountOut, amountOut, calldataload(lastPos), caller()]
+    _CREDIT()                   // [amountOut]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro _CHECK_DEADLINE_AND_PATH() = takes(3) returns(0) {
+    // takes:                      [lastPos, firstPos, deadline]
+    timestamp                   // [lastPos, firstPos, deadline, timestamp()]
+    gt                          // [lastPos, firstPos, gt(timestamp(), deadline)]
+    iszero                      // [lastPos, firstPos, iszero(gt(timestamp(), deadline))]
+    REQUIRE(0x203d82d8)         // [lastPos, firstPos]
+    lt                          // [lt(firstPos, lastPos)]
+    REQUIRE(0x20db8267)         // []
+    // returns:                    []
+}
+
+#define macro _CHECK_TO() = takes(1) returns(0) {
+    // takes:                      [to]
+    address                     // [to, address()]
+    eq                          // [eq(address(), to)]
+    iszero                      // [iszero(eq(address(), to))]
+    REQUIRE(0x1e4ec46b)         // []
+    // returns:                    []
+}
+
+#define macro _DECODE_PATH() = takes(2) returns(1) {
+    // takes:                      [bad, firstPos]
+    swap1                       // [firstPos, bad]
+    0x20                        // [firstPos, bad, 0x20]
+    dup3                        // [firstPos, bad, 0x20, firstPos]
+    sub                         // [firstPos, bad, sub(firstPos, 0x20)]
+    calldataload                // [firstPos, bad, count]
+    0x1                         // [firstPos, bad, count, 0x1]
+    swap2                       // [firstPos, 0x1, count, bad]
+    0x24                        // [firstPos, 0x1, count, bad, 0x24]
+    dup5                        // [firstPos, 0x1, count, bad, 0x24, firstPos]
+    sub                         // [firstPos, 0x1, count, bad, sub(firstPos, 0x24)]
+    dup3                        // [firstPos, 0x1, count, bad, sub(firstPos, 0x24), count]
+    or                          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24))]
+    0xffffffffffffffff          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24)), 0xffffffffffffffff]
+    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))]
+    dup5                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos]
+    dup4                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count]
+    0x5                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count, 0x5]
+    shl                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, shl(0x5, count)]
+    add                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos)]
+    calldatasize                // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos), calldatasize()]
+    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), lt(calldatasize(), add(shl(0x5, count), firstPos))]
+    or                          // [firstPos, 0x1, count, bad, or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))))]
+    or                          // [firstPos, 0x1, count, or(or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))), bad)]
+    REVERT_EMPTY_IF()           // [firstPos, 0x1, count]
+    sub                         // [firstPos, sub(count, 0x1)]
+    0x5                         // [firstPos, sub(count, 0x1), 0x5]
+    shl                         // [firstPos, shl(0x5, sub(count, 0x1))]
+    add                         // [lastPos]
+    // returns:                    [lastPos]
+}
+
+#define macro _EMIT_SWAP() = takes(5) returns(0) {
+    // takes:                      [id, amount1Out, amount0Out, amount1In, amount0In]
+    0x0                         // [id, amount1Out, amount0Out, amount1In, amount0In, 0x0]
+    mstore                      // [id, amount1Out, amount0Out, amount1In]
+    0x20                        // [id, amount1Out, amount0Out, amount1In, 0x20]
+    mstore                      // [id, amount1Out, amount0Out]
+    0x40                        // [id, amount1Out, amount0Out, 0x40]
+    mstore                      // [id, amount1Out]
+    0x60                        // [id, amount1Out, 0x60]
+    mstore                      // [id]
+    caller                      // [id, caller()]
+    swap1                       // [caller(), id]
+    [SWAP_EVENT]                // [caller(), id, SWAP_EVENT]
+    0x80                        // [caller(), id, SWAP_EVENT, 0x80]
+    0x0                         // [caller(), id, SWAP_EVENT, 0x80, 0x0]
+    log3                        // []
+    // returns:                    []
+}
+
+#define macro _FINISH() = takes(1) returns(0) {
+    // takes:                      [amountOut]
+    0x0                         // [amountOut, 0x0]
+    UNLOCK()                    // [amountOut, 0x0]
+    mstore                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro _HOPS_START() = takes(2) returns(5) {
+    // takes:                      [amount, pos]
+    swap1                       // [pos, amount]
+    0x20                        // [pos, amount, 0x20]
+    dup3                        // [pos, amount, 0x20, pos]
+    add                         // [pos, amount, nextPos]
+    swap2                       // [nextPos, amount, pos]
+    dup3                        // [nextPos, amount, pos, nextPos]
+    calldataload                // [nextPos, amount, pos, tokenOut]
+    dup1                        // [nextPos, amount, pos, tokenOut, tokenOut]
+    swap3                       // [nextPos, tokenOut, pos, tokenOut, amount]
+    dup4                        // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut]
+    0x1                         // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, 0x1]
+    dup3                        // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, 0x1, amount]
+    sub                         // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, sub(amount, 0x1)]
+    dup6                        // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, sub(amount, 0x1), tokenOut]
+    [HIGH96]                    // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, sub(amount, 0x1), tokenOut, HIGH96]
+    and                         // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, sub(amount, 0x1), and(HIGH96, tokenOut)]
+    or                          // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, or(and(HIGH96, tokenOut), sub(amount, 0x1))]
+    [MASK112]                   // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, or(and(HIGH96, tokenOut), sub(amount, 0x1)), MASK112]
+    gt                          // [nextPos, tokenOut, pos, tokenOut, amount, tokenOut, gt(MASK112, or(and(HIGH96, tokenOut), sub(amount, 0x1)))]
+    FIRST_HOP_CHECKS()          // [nextPos, tokenOut, pos, tokenOut, amountIn]
+    swap2                       // [nextPos, tokenOut, amountIn, tokenOut, pos]
+    calldataload                // [nextPos, tokenOut, amountIn, tokenOut, tokenIn]
+    // returns:                    [nextPos, tokenOut, amountIn, tokenOut, tokenIn]
+}
+
+#define macro _HOP_01() = takes(3) returns(1) {
+    // takes:                      [amountIn, tokenOut, tokenIn]
+    _POOL_ID()                  // [amountIn, id]
+    dup1                        // [amountIn, id, id]
+    sload                       // [amountIn, id, packed]
+    0x0                         // [amountIn, id, packed, 0x0]
+    0x0                         // [amountIn, id, packed, 0x0, 0x0]
+    [MASK112]                   // [amountIn, id, packed, 0x0, 0x0, MASK112]
+    dup4                        // [amountIn, id, packed, 0x0, 0x0, MASK112, packed]
+    0x70                        // [amountIn, id, packed, 0x0, 0x0, MASK112, packed, 0x70]
+    shr                         // [amountIn, id, packed, 0x0, 0x0, MASK112, shr(0x70, packed)]
+    and                         // [amountIn, id, packed, 0x0, 0x0, reserve1]
+    swap5                       // [reserve1, id, packed, 0x0, 0x0, amountIn]
+    [MASK112]                   // [reserve1, id, packed, 0x0, 0x0, amountIn, MASK112]
+    dup5                        // [reserve1, id, packed, 0x0, 0x0, amountIn, MASK112, packed]
+    and                         // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0]
+    dup7                        // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0, reserve1]
+    dup2                        // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0, reserve1, reserve0]
+    dup4                        // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0, reserve1, reserve0, amountIn]
+    _QUOTE()                    // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0, amountOut]
+    dup1                        // [reserve1, id, packed, 0x0, 0x0, amountIn, reserve0, amountOut, amountOut]
+    swap8                       // [amountOut, id, packed, 0x0, 0x0, amountIn, reserve0, amountOut, reserve1]
+    sub                         // [amountOut, id, packed, 0x0, 0x0, amountIn, reserve0, sub(reserve1, amountOut)]
+    swap1                       // [amountOut, id, packed, 0x0, 0x0, amountIn, sub(reserve1, amountOut), reserve0]
+    dup3                        // [amountOut, id, packed, 0x0, 0x0, amountIn, sub(reserve1, amountOut), reserve0, amountIn]
+    add                         // [amountOut, id, packed, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0)]
+    dup8                        // [amountOut, id, packed, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), amountOut]
+    swap6                       // [amountOut, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), packed]
+    dup8                        // [amountOut, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), packed, id]
+    _SWAP_UPDATE()              // [amountOut, id, amountOut, 0x0, 0x0, amountIn]
+    _EMIT_SWAP()                // [amountOut]
+    // returns:                    [amountOut]
+}
+
+#define macro _HOP_10() = takes(3) returns(1) {
+    // takes:                      [amountIn, tokenOut, tokenIn]
+    swap1                       // [amountIn, tokenIn, tokenOut]
+    _POOL_ID()                  // [amountIn, id]
+    dup1                        // [amountIn, id, id]
+    sload                       // [amountIn, id, packed]
+    [MASK112]                   // [amountIn, id, packed, MASK112]
+    dup2                        // [amountIn, id, packed, MASK112, packed]
+    and                         // [amountIn, id, packed, reserve0]
+    dup4                        // [amountIn, id, packed, reserve0, amountIn]
+    [MASK112]                   // [amountIn, id, packed, reserve0, amountIn, MASK112]
+    dup4                        // [amountIn, id, packed, reserve0, amountIn, MASK112, packed]
+    0x70                        // [amountIn, id, packed, reserve0, amountIn, MASK112, packed, 0x70]
+    shr                         // [amountIn, id, packed, reserve0, amountIn, MASK112, shr(0x70, packed)]
+    and                         // [amountIn, id, packed, reserve0, amountIn, reserve1]
+    dup3                        // [amountIn, id, packed, reserve0, amountIn, reserve1, reserve0]
+    dup2                        // [amountIn, id, packed, reserve0, amountIn, reserve1, reserve0, reserve1]
+    dup8                        // [amountIn, id, packed, reserve0, amountIn, reserve1, reserve0, reserve1, amountIn]
+    _QUOTE()                    // [amountIn, id, packed, reserve0, amountIn, reserve1, amountOut]
+    swap6                       // [amountOut, id, packed, reserve0, amountIn, reserve1, amountIn]
+    add                         // [amountOut, id, packed, reserve0, amountIn, add(amountIn, reserve1)]
+    dup6                        // [amountOut, id, packed, reserve0, amountIn, add(amountIn, reserve1), amountOut]
+    dup7                        // [amountOut, id, packed, reserve0, amountIn, add(amountIn, reserve1), amountOut, amountOut]
+    swap4                       // [amountOut, id, packed, amountOut, amountIn, add(amountIn, reserve1), amountOut, reserve0]
+    sub                         // [amountOut, id, packed, amountOut, amountIn, add(amountIn, reserve1), sub(reserve0, amountOut)]
+    0x0                         // [amountOut, id, packed, amountOut, amountIn, add(amountIn, reserve1), sub(reserve0, amountOut), 0x0]
+    swap5                       // [amountOut, id, 0x0, amountOut, amountIn, add(amountIn, reserve1), sub(reserve0, amountOut), packed]
+    dup7                        // [amountOut, id, 0x0, amountOut, amountIn, add(amountIn, reserve1), sub(reserve0, amountOut), packed, id]
+    _SWAP_UPDATE()              // [amountOut, id, 0x0, amountOut, amountIn]
+    0x0                         // [amountOut, id, 0x0, amountOut, amountIn, 0x0]
+    _EMIT_SWAP()                // [amountOut]
+    // returns:                    [amountOut]
+}
+
+#define macro _HOP_NEXT() = takes(3) returns(5) {
+    // takes:                      [pos, tokenIn, amountIn]
+    swap2                       // [amountIn, tokenIn, pos]
+    0x20                        // [amountIn, tokenIn, pos, 0x20]
+    add                         // [amountIn, tokenIn, nextPos]
+    swap2                       // [nextPos, tokenIn, amountIn]
+    dup3                        // [nextPos, tokenIn, amountIn, nextPos]
+    LOAD_ADDRESS()              // [nextPos, tokenIn, amountIn, tokenOut]
+    dup1                        // [nextPos, tokenIn, amountIn, tokenOut, tokenOut]
+    swap3                       // [nextPos, tokenOut, amountIn, tokenOut, tokenIn]
+    // returns:                    [nextPos, tokenOut, amountIn, tokenOut, tokenIn]
+}
+
+#define macro _POOL_ID() = takes(2) returns(1) {
+    // takes:                      [token1, token0]
+    0x0                         // [token1, token0, 0x0]
+    mstore                      // [token1]
+    0x20                        // [token1, 0x20]
+    mstore                      // []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    sha3                        // [id]
+    // returns:                    [id]
+}
+
+#define macro _QUOTE() = takes(3) returns(1) {
+    // takes:                      [reserveOut, reserveIn, amountIn]
+    0x3e5                       // [reserveOut, reserveIn, amountIn, 0x3e5]
+    mul                         // [reserveOut, reserveIn, withFee]
+    swap1                       // [reserveOut, withFee, reserveIn]
+    0x3e8                       // [reserveOut, withFee, reserveIn, 0x3e8]
+    dup4                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut]
+    dup3                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut, reserveIn]
+    mul                         // [reserveOut, withFee, reserveIn, 0x3e8, mul(reserveIn, reserveOut)]
+    REQUIRE(0xbb55fd27)         // [reserveOut, withFee, reserveIn, 0x3e8]
+    mul                         // [reserveOut, withFee, mul(0x3e8, reserveIn)]
+    dup2                        // [reserveOut, withFee, mul(0x3e8, reserveIn), withFee]
+    add                         // [reserveOut, withFee, add(withFee, mul(0x3e8, reserveIn))]
+    swap2                       // [add(withFee, mul(0x3e8, reserveIn)), withFee, reserveOut]
+    mul                         // [add(withFee, mul(0x3e8, reserveIn)), mul(reserveOut, withFee)]
+    div                         // [amountOut]
+    dup1                        // [amountOut, amountOut]
+    REQUIRE(0x42301c23)         // [amountOut]
+    // returns:                    [amountOut]
+}
+
+#define macro _ROUTE() = takes(3) returns(1) {
+    // takes:                      [lastPos, amountIn, firstPos]
+    HOPS()                      // [amountOut]
+    dup1                        // [amountOut, amountOut]
+    0x44                        // [amountOut, amountOut, 0x44]
+    calldataload                // [amountOut, amountOut, calldataload(0x44)]
+    gt                          // [amountOut, gt(calldataload(0x44), amountOut)]
+    iszero                      // [amountOut, iszero(gt(calldataload(0x44), amountOut))]
+    REQUIRE(0x42301c23)         // [amountOut]
+    // returns:                    [amountOut]
+}
+
+#define macro _STORE_POOL() = takes(3) returns(0) {
+    // takes:                      [balance1, balance0, id]
+    swap2                       // [id, balance0, balance1]
+    0x70                        // [id, balance0, balance1, 0x70]
+    dup2                        // [id, balance0, balance1, 0x70, balance1]
+    0x20                        // [id, balance0, balance1, 0x70, balance1, 0x20]
+    dup5                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0]
+    0x0                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0]
+    mstore                      // [id, balance0, balance1, 0x70, balance1, 0x20]
+    mstore                      // [id, balance0, balance1, 0x70]
+    shl                         // [id, balance0, shl(0x70, balance1)]
+    timestamp                   // [id, balance0, shl(0x70, balance1), timestamp()]
+    0xe0                        // [id, balance0, shl(0x70, balance1), timestamp(), 0xe0]
+    shl                         // [id, balance0, shl(0x70, balance1), shl(0xe0, timestamp())]
+    or                          // [id, balance0, or(shl(0xe0, timestamp()), shl(0x70, balance1))]
+    or                          // [id, or(or(shl(0xe0, timestamp()), shl(0x70, balance1)), balance0)]
+    dup2                        // [id, or(or(shl(0xe0, timestamp()), shl(0x70, balance1)), balance0), id]
+    sstore                      // [id]
+    [SYNC_EVENT]                // [id, SYNC_EVENT]
+    0x40                        // [id, SYNC_EVENT, 0x40]
+    0x0                         // [id, SYNC_EVENT, 0x40, 0x0]
+    log2                        // []
+    // returns:                    []
+}
+
+#define macro _SWAP_TWAP() = takes(3) returns(0) {
+    // takes:                      [packed, id, elapsed]
+    swap1                       // [packed, elapsed, id]
+    [MASK112]                   // [packed, elapsed, id, MASK112]
+    dup4                        // [packed, elapsed, id, MASK112, packed]
+    and                         // [packed, elapsed, id, reserve0]
+    0x2                         // [packed, elapsed, id, reserve0, 0x2]
+    dup3                        // [packed, elapsed, id, reserve0, 0x2, id]
+    add                         // [packed, elapsed, id, reserve0, slot1]
+    swap4                       // [slot1, elapsed, id, reserve0, packed]
+    0x70                        // [slot1, elapsed, id, reserve0, packed, 0x70]
+    shr                         // [slot1, elapsed, id, reserve0, shr(0x70, packed)]
+    [MASK112]                   // [slot1, elapsed, id, reserve0, shr(0x70, packed), MASK112]
+    and                         // [slot1, elapsed, id, reserve0, reserve1]
+    swap2                       // [slot1, elapsed, reserve1, reserve0, id]
+    0x1                         // [slot1, elapsed, reserve1, reserve0, id, 0x1]
+    add                         // [slot1, elapsed, reserve1, reserve0, slot0]
+    dup1                        // [slot1, elapsed, reserve1, reserve0, slot0, slot0]
+    sload                       // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0)]
+    dup3                        // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), reserve0]
+    dup5                        // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), reserve0, reserve1]
+    0x70                        // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), reserve0, reserve1, 0x70]
+    shl                         // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), reserve0, shl(0x70, reserve1)]
+    div                         // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), div(shl(0x70, reserve1), reserve0)]
+    dup6                        // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), div(shl(0x70, reserve1), reserve0), elapsed]
+    mul                         // [slot1, elapsed, reserve1, reserve0, slot0, sload(slot0), mul(elapsed, div(shl(0x70, reserve1), reserve0))]
+    add                         // [slot1, elapsed, reserve1, reserve0, slot0, add(mul(elapsed, div(shl(0x70, reserve1), reserve0)), sload(slot0))]
+    swap1                       // [slot1, elapsed, reserve1, reserve0, add(mul(elapsed, div(shl(0x70, reserve1), reserve0)), sload(slot0)), slot0]
+    sstore                      // [slot1, elapsed, reserve1, reserve0]
+    0x70                        // [slot1, elapsed, reserve1, reserve0, 0x70]
+    shl                         // [slot1, elapsed, reserve1, shl(0x70, reserve0)]
+    div                         // [slot1, elapsed, div(shl(0x70, reserve0), reserve1)]
+    mul                         // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed)]
+    dup2                        // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed), slot1]
+    sload                       // [slot1, mul(div(shl(0x70, reserve0), reserve1), elapsed), sload(slot1)]
+    add                         // [slot1, add(sload(slot1), mul(div(shl(0x70, reserve0), reserve1), elapsed))]
+    swap1                       // [add(sload(slot1), mul(div(shl(0x70, reserve0), reserve1), elapsed)), slot1]
+    sstore                      // []
+    // returns:                    []
+}
+
+#define macro _SWAP_UPDATE() = takes(4) returns(0) {
+    // takes:                      [balance1, balance0, packed, id]
+    swap1                       // [balance1, balance0, id, packed]
+    [MASK112]                   // [balance1, balance0, id, packed, MASK112]
+    dup4                        // [balance1, balance0, id, packed, MASK112, balance0]
+    dup6                        // [balance1, balance0, id, packed, MASK112, balance0, balance1]
+    or                          // [balance1, balance0, id, packed, MASK112, or(balance1, balance0)]
+    gt                          // [balance1, balance0, id, packed, gt(or(balance1, balance0), MASK112)]
+    iszero                      // [balance1, balance0, id, packed, iszero(gt(or(balance1, balance0), MASK112))]
+    REQUIRE(0x35278d12)         // [balance1, balance0, id, packed]
+    dup2                        // [balance1, balance0, id, packed, id]
+    dup2                        // [balance1, balance0, id, packed, id, packed]
+    0xe0                        // [balance1, balance0, id, packed, id, packed, 0xe0]
+    shr                         // [balance1, balance0, id, packed, id, shr(0xe0, packed)]
+    timestamp                   // [balance1, balance0, id, packed, id, shr(0xe0, packed), timestamp()]
+    sub                         // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed))]
+    0xffffffff                  // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed)), 0xffffffff]
+    and                         // [balance1, balance0, id, packed, id, and(0xffffffff, sub(timestamp(), shr(0xe0, packed)))]
+    SWAP_TWAP_IF()              // [balance1, balance0, id]
+    _STORE_POOL()               // []
+    // returns:                    []
+}
+// balls-insert-end
+
+
+// balls-insert-start
+#define macro ALLOWANCE() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x44                        // [0x20, 0x0, 0x44]
+    calldataload                // [0x20, 0x0, calldataload(0x44)]
+    0x24                        // [0x20, 0x0, calldataload(0x44), 0x24]
+    calldataload                // [0x20, 0x0, calldataload(0x44), spender]
+    0x4                         // [0x20, 0x0, calldataload(0x44), spender, 0x4]
+    calldataload                // [0x20, 0x0, calldataload(0x44), spender, owner]
+    calldatasize                // [0x20, 0x0, calldataload(0x44), spender, owner, calldatasize()]
+    0x64                        // [0x20, 0x0, calldataload(0x44), spender, owner, calldatasize(), 0x64]
+    gt                          // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize())]
+    dup2                        // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize()), owner]
+    dup4                        // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize()), owner, spender]
+    or                          // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize()), or(spender, owner)]
+    0xa0                        // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize()), or(spender, owner), 0xa0]
+    shr                         // [0x20, 0x0, calldataload(0x44), spender, owner, gt(0x64, calldatasize()), shr(0xa0, or(spender, owner))]
+    or                          // [0x20, 0x0, calldataload(0x44), spender, owner, or(shr(0xa0, or(spender, owner)), gt(0x64, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, calldataload(0x44), spender, owner]
+    ALLOWANCE_SLOT()            // [0x20, 0x0, ALLOWANCE_SLOT<>(owner, spender, calldataload(0x44))]
+    sload                       // [0x20, 0x0, sload(ALLOWANCE_SLOT<>(owner, spender, calldataload(0x44)))]
+    0x0                         // [0x20, 0x0, sload(ALLOWANCE_SLOT<>(owner, spender, calldataload(0x44))), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro BALANCE_OF() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x24                        // [0x20, 0x0, 0x24]
+    calldataload                // [0x20, 0x0, calldataload(0x24)]
+    0x4                         // [0x20, 0x0, calldataload(0x24), 0x4]
+    calldataload                // [0x20, 0x0, calldataload(0x24), owner]
+    calldatasize                // [0x20, 0x0, calldataload(0x24), owner, calldatasize()]
+    0x44                        // [0x20, 0x0, calldataload(0x24), owner, calldatasize(), 0x44]
+    gt                          // [0x20, 0x0, calldataload(0x24), owner, gt(0x44, calldatasize())]
+    dup2                        // [0x20, 0x0, calldataload(0x24), owner, gt(0x44, calldatasize()), owner]
+    0xa0                        // [0x20, 0x0, calldataload(0x24), owner, gt(0x44, calldatasize()), owner, 0xa0]
+    shr                         // [0x20, 0x0, calldataload(0x24), owner, gt(0x44, calldatasize()), shr(0xa0, owner)]
+    or                          // [0x20, 0x0, calldataload(0x24), owner, or(shr(0xa0, owner), gt(0x44, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, calldataload(0x24), owner]
+    BALANCE_SLOT()              // [0x20, 0x0, BALANCE_SLOT<>(owner, calldataload(0x24))]
+    sload                       // [0x20, 0x0, sload(BALANCE_SLOT<>(owner, calldataload(0x24)))]
+    0x0                         // [0x20, 0x0, sload(BALANCE_SLOT<>(owner, calldataload(0x24))), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro IS_OPERATOR() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x24                        // [0x20, 0x0, 0x24]
+    calldataload                // [0x20, 0x0, spender]
+    0x4                         // [0x20, 0x0, spender, 0x4]
+    calldataload                // [0x20, 0x0, spender, owner]
+    calldatasize                // [0x20, 0x0, spender, owner, calldatasize()]
+    0x44                        // [0x20, 0x0, spender, owner, calldatasize(), 0x44]
+    gt                          // [0x20, 0x0, spender, owner, gt(0x44, calldatasize())]
+    dup2                        // [0x20, 0x0, spender, owner, gt(0x44, calldatasize()), owner]
+    dup4                        // [0x20, 0x0, spender, owner, gt(0x44, calldatasize()), owner, spender]
+    or                          // [0x20, 0x0, spender, owner, gt(0x44, calldatasize()), or(spender, owner)]
+    0xa0                        // [0x20, 0x0, spender, owner, gt(0x44, calldatasize()), or(spender, owner), 0xa0]
+    shr                         // [0x20, 0x0, spender, owner, gt(0x44, calldatasize()), shr(0xa0, or(spender, owner))]
+    or                          // [0x20, 0x0, spender, owner, or(shr(0xa0, or(spender, owner)), gt(0x44, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, spender, owner]
+    OPERATOR_SLOT()             // [0x20, 0x0, OPERATOR_SLOT<>(owner, spender)]
+    sload                       // [0x20, 0x0, sload(OPERATOR_SLOT<>(owner, spender))]
+    0x0                         // [0x20, 0x0, sload(OPERATOR_SLOT<>(owner, spender)), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro MINIMUM_LIQUIDITY_VIEW() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    [MINIMUM_LIQUIDITY]         // [0x20, 0x0, MINIMUM_LIQUIDITY]
+    0x0                         // [0x20, 0x0, MINIMUM_LIQUIDITY, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro ORACLES() = takes(0) returns(0) {
+    // takes:                      []
+    0x40                        // [0x40]
+    0x0                         // [0x40, 0x0]
+    0x4                         // [0x40, 0x0, 0x4]
+    calldataload                // [0x40, 0x0, id]
+    0x2                         // [0x40, 0x0, id, 0x2]
+    0x1                         // [0x40, 0x0, id, 0x2, 0x1]
+    dup3                        // [0x40, 0x0, id, 0x2, 0x1, id]
+    add                         // [0x40, 0x0, id, 0x2, add(id, 0x1)]
+    sload                       // [0x40, 0x0, id, 0x2, sload(add(id, 0x1))]
+    0x0                         // [0x40, 0x0, id, 0x2, sload(add(id, 0x1)), 0x0]
+    0x24                        // [0x40, 0x0, id, 0x2, sload(add(id, 0x1)), 0x0, 0x24]
+    calldatasize                // [0x40, 0x0, id, 0x2, sload(add(id, 0x1)), 0x0, 0x24, calldatasize()]
+    lt                          // [0x40, 0x0, id, 0x2, sload(add(id, 0x1)), 0x0, lt(calldatasize(), 0x24)]
+    REVERT_EMPTY_IF()           // [0x40, 0x0, id, 0x2, sload(add(id, 0x1)), 0x0]
+    mstore                      // [0x40, 0x0, id, 0x2]
+    add                         // [0x40, 0x0, add(0x2, id)]
+    sload                       // [0x40, 0x0, sload(add(0x2, id))]
+    0x20                        // [0x40, 0x0, sload(add(0x2, id)), 0x20]
+    mstore                      // [0x40, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro POOLS() = takes(0) returns(0) {
+    // takes:                      []
+    0x60                        // [0x60]
+    0x0                         // [0x60, 0x0]
+    0x4                         // [0x60, 0x0, 0x4]
+    calldataload                // [0x60, 0x0, calldataload(0x4)]
+    sload                       // [0x60, 0x0, packed]
+    0xe0                        // [0x60, 0x0, packed, 0xe0]
+    [MASK112]                   // [0x60, 0x0, packed, 0xe0, MASK112]
+    dup3                        // [0x60, 0x0, packed, 0xe0, MASK112, packed]
+    0x70                        // [0x60, 0x0, packed, 0xe0, MASK112, packed, 0x70]
+    shr                         // [0x60, 0x0, packed, 0xe0, MASK112, shr(0x70, packed)]
+    and                         // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112)]
+    0x20                        // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20]
+    [MASK112]                   // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112]
+    0x24                        // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112, 0x24]
+    calldatasize                // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112, 0x24, calldatasize()]
+    lt                          // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112, lt(calldatasize(), 0x24)]
+    REVERT_EMPTY_IF()           // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112]
+    dup5                        // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, MASK112, packed]
+    and                         // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, and(packed, MASK112)]
+    0x0                         // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20, and(packed, MASK112), 0x0]
+    mstore                      // [0x60, 0x0, packed, 0xe0, and(shr(0x70, packed), MASK112), 0x20]
+    mstore                      // [0x60, 0x0, packed, 0xe0]
+    shr                         // [0x60, 0x0, shr(0xe0, packed)]
+    0x40                        // [0x60, 0x0, shr(0xe0, packed), 0x40]
+    mstore                      // [0x60, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro POOL_ID() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x40                        // [0x20, 0x0, 0x40]
+    0x0                         // [0x20, 0x0, 0x40, 0x0]
+    0x24                        // [0x20, 0x0, 0x40, 0x0, 0x24]
+    calldataload                // [0x20, 0x0, 0x40, 0x0, token1]
+    0x20                        // [0x20, 0x0, 0x40, 0x0, token1, 0x20]
+    0x4                         // [0x20, 0x0, 0x40, 0x0, token1, 0x20, 0x4]
+    calldataload                // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0]
+    0x0                         // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0]
+    calldatasize                // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, calldatasize()]
+    0x44                        // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, calldatasize(), 0x44]
+    gt                          // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize())]
+    dup3                        // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize()), token0]
+    dup6                        // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize()), token0, token1]
+    or                          // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize()), or(token1, token0)]
+    0xa0                        // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize()), or(token1, token0), 0xa0]
+    shr                         // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, gt(0x44, calldatasize()), shr(0xa0, or(token1, token0))]
+    or                          // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0, or(shr(0xa0, or(token1, token0)), gt(0x44, calldatasize()))]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, 0x40, 0x0, token1, 0x20, token0, 0x0]
+    mstore                      // [0x20, 0x0, 0x40, 0x0, token1, 0x20]
+    mstore                      // [0x20, 0x0, 0x40, 0x0]
+    sha3                        // [0x20, 0x0, sha3(0x0, 0x40)]
+    0x0                         // [0x20, 0x0, sha3(0x0, 0x40), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro SUPPORTS_INTERFACE() = takes(0) returns(0) {
+    // takes:                      []
+    0x24                        // [0x24]
+    0x4                         // [0x24, 0x4]
+    calldataload                // [0x24, interfaceId]
+    [IID_ERC6909]               // [0x24, interfaceId, IID_ERC6909]
+    dup2                        // [0x24, interfaceId, IID_ERC6909, interfaceId]
+    eq                          // [0x24, interfaceId, eq(interfaceId, IID_ERC6909)]
+    swap2                       // [eq(interfaceId, IID_ERC6909), interfaceId, 0x24]
+    calldatasize                // [eq(interfaceId, IID_ERC6909), interfaceId, 0x24, calldatasize()]
+    lt                          // [eq(interfaceId, IID_ERC6909), interfaceId, lt(calldatasize(), 0x24)]
+    dup2                        // [eq(interfaceId, IID_ERC6909), interfaceId, lt(calldatasize(), 0x24), interfaceId]
+    0x20                        // [eq(interfaceId, IID_ERC6909), interfaceId, lt(calldatasize(), 0x24), interfaceId, 0x20]
+    shl                         // [eq(interfaceId, IID_ERC6909), interfaceId, lt(calldatasize(), 0x24), shl(0x20, interfaceId)]
+    or                          // [eq(interfaceId, IID_ERC6909), interfaceId, or(shl(0x20, interfaceId), lt(calldatasize(), 0x24))]
+    REVERT_EMPTY_IF()           // [eq(interfaceId, IID_ERC6909), interfaceId]
+    [IID_ERC165]                // [eq(interfaceId, IID_ERC6909), interfaceId, IID_ERC165]
+    eq                          // [eq(interfaceId, IID_ERC6909), eq(IID_ERC165, interfaceId)]
+    or                          // [or(eq(IID_ERC165, interfaceId), eq(interfaceId, IID_ERC6909))]
+    0x0                         // [or(eq(IID_ERC165, interfaceId), eq(interfaceId, IID_ERC6909)), 0x0]
+    mstore                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro TOTAL_SUPPLY() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    0x4                         // [0x20, 0x0, 0x4]
+    calldataload                // [0x20, 0x0, calldataload(0x4)]
+    0x3                         // [0x20, 0x0, calldataload(0x4), 0x3]
+    add                         // [0x20, 0x0, add(0x3, calldataload(0x4))]
+    sload                       // [0x20, 0x0, sload(add(0x3, calldataload(0x4)))]
+    0x0                         // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0]
+    calldatasize                // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0, calldatasize()]
+    0x24                        // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0, calldatasize(), 0x24]
+    gt                          // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0, gt(0x24, calldatasize())]
+    REVERT_EMPTY_IF()           // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+// balls-insert-end

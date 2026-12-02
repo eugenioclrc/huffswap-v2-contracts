@@ -1,0 +1,24 @@
+extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)
+
+fn ERC20_BALANCE_OF(token, account) -> (amount) {
+  mstore(0x00, 0x70a08231000000000000000000000000) // `balanceOf(address)`.
+  mstore(0x14, account) // Store the `account` argument.
+  
+  success = staticcall(gas(), token, 0x10, 0x24, 0x00, 0x20)
+  // ReadBalanceFail() = 0x3dd82487; no code or short returndata would leave mem[0x00] stale
+  REQUIRE<0x3dd82487>(and(success, gt(returndatasize(), 0x1f)))
+  amount = mload(0x00)
+}
+
+
+fn ERC20_TRANSFER(token, to, amount) {
+  mstore(0x00, 0xa9059cbb000000000000000000000000)
+  mstore(0x14, to)
+  mstore(0x34, amount)
+
+  success = call(gas(), token, 0x00, 0x10, 0x44, 0x00, 0x20)
+  // TransferFailed() = 0x90b8ec18
+  // like UniswapV2: the call must succeed and return nothing or `true`
+  REQUIRE<0x90b8ec18>(and(success, or(eq(mload(0x00), 0x01), iszero(returndatasize()))))
+}
+

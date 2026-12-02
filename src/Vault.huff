@@ -1,0 +1,186 @@
+/// @title HuffSwap Vault: entry point
+/// @notice The function table and the selector dispatcher of the Huff port of src/vault/HuffSwapVault.sol.
+///         src/vault/huff/template.huff has the map of the port (files, names, storage layout, invariants,
+///         build, tests); the function bodies are the BALLS macros assembled into src/vault/huff/main.huff.
+#include "src/vault/huff/main.huff"
+
+// The reference's 23 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
+// methodIdentifiers). Nothing in the bytecode comes from these lines: MAIN compares literal selectors and each
+// body writes its own return data (hence the placeholder `returns ()`). build.sh reads them to check the
+// dispatcher below.
+#define function MINIMUM_LIQUIDITY() nonpayable returns ()
+#define function addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256) nonpayable returns ()
+#define function addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256) nonpayable returns ()
+#define function allowance(address,address,uint256) nonpayable returns ()
+#define function approve(address,uint256,uint256) nonpayable returns ()
+#define function balanceOf(address,uint256) nonpayable returns ()
+#define function deposit(address,uint256) nonpayable returns ()
+#define function isOperator(address,address) nonpayable returns ()
+#define function oracles(bytes32) nonpayable returns ()
+#define function poolId(address,address) nonpayable returns ()
+#define function pools(bytes32) nonpayable returns ()
+#define function removeLiquidity(address,address,uint256,uint256,uint256,uint256) nonpayable returns ()
+#define function removeLiquidityInternal(address,address,uint256,uint256,uint256,uint256) nonpayable returns ()
+#define function setOperator(address,bool) nonpayable returns ()
+#define function supportsInterface(bytes4) nonpayable returns ()
+#define function swapExactIn(address[],uint256,uint256,address,uint256) nonpayable returns ()
+#define function swapFromInternal(address[],uint256,uint256,address,uint256) nonpayable returns ()
+#define function swapInternal(address[],uint256,uint256,uint256) nonpayable returns ()
+#define function swapToInternal(address[],uint256,uint256,uint256) nonpayable returns ()
+#define function totalSupply(uint256) nonpayable returns ()
+#define function transfer(address,uint256,uint256) nonpayable returns ()
+#define function transferFrom(address,address,uint256,uint256) nonpayable returns ()
+#define function withdraw(address,uint256) nonpayable returns ()
+
+// Dispatch, in three steps:
+// 1. swapInternal (the arbitrage hot path) is compared first. It cannot be in the table anyway: its selector
+//    hashes to bucket 26, swapExactIn's; the hash is collision-free only for the other 22 selectors.
+// 2. Every other selector goes through VAULT_DISPATCH, 32 buckets of 2-byte code offsets indexed by a perfect
+//    hash of the selector, ((sig * 3571) >> 29) & 31. MAIN computes ((sig * 3571) >> 28) & 0x3e, the bucket
+//    times 2 (the byte offset of its entry), copies the entry's 2 bytes from code to memory 0x1e..0x1f and
+//    jumps to mload(0x00): memory is still all zero, so that word is the label.
+// 3. Any 4 bytes land in some bucket, so each target re-checks the full selector: `sel sub` gives 0 only for
+//    its own selector, callvalue is or-ed in, and anything non-zero jumps to not_found. Empty buckets point
+//    at not_found directly. The dispatch leaves sig on the stack for that `sub`; when swapInternal matches or
+//    an empty bucket jumps straight to not_found it stays there, harmless since both end in return or revert.
+// The reference has no fallback, no receive and no payable function, so both revert with empty data on an
+// unknown selector, on calldata shorter than 4 bytes (no selector ends in a zero byte, so a zero-padded one
+// matches none) and on any call with value: each target folds callvalue into its selector re-check, and
+// swapInternal into its decoder's empty revert (Swap.balls). build.sh fails on a collision or a missing entry.
+// ponytail: the hash is perfect only for this selector set; a new function needs a new (M, shift), new jt_N
+// labels and the same change in build.sh's check.
+#define jumptable__packed VAULT_DISPATCH {
+    jt_0 not_found not_found jt_3 jt_4 not_found not_found jt_7
+    jt_8 jt_9 jt_10 jt_11 not_found jt_13 jt_14 not_found
+    jt_16 jt_17 not_found jt_19 jt_20 jt_21 not_found jt_23
+    jt_24 not_found jt_26 jt_27 jt_28 jt_29 not_found jt_31
+}
+
+/// Entry point: routes the call to its function body (jt_N is bucket N; swapInternalJump comes first, then the
+/// jt_N targets in the function table's order). Every body ends in return, stop or revert, so no target falls
+/// through to the next.
+#define macro MAIN() = takes(0) returns(0) {
+    0x00 calldataload 0xe0 shr                 // [sig]
+    dup1 0xa241de99 eq swapInternalJump jumpi
+    dup1 0x0df3 mul 0x1c shr 0x3e and          // [sig, (((sig * 3571) >> 29) & 31) * 2]
+    __tablestart(VAULT_DISPATCH) add           // [sig, ptr]
+    0x02 swap1 0x1e codecopy                   // mem[0x1e..0x1f] = label (fresh memory, so mload(0) == label)
+    0x00 mload jump
+
+    not_found:
+      0x00 dup1 revert
+
+    // swapInternal(address[],uint256,uint256,uint256)
+    swapInternalJump:
+      SWAP_INTERNAL()
+
+    // MINIMUM_LIQUIDITY()
+    jt_23:
+      0xba9a7a56 sub callvalue or not_found jumpi
+      MINIMUM_LIQUIDITY_VIEW()
+
+    // addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)
+    jt_16:
+      0x7ae06e58 sub callvalue or not_found jumpi
+      ADD_LIQUIDITY()
+
+    // addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)
+    jt_17:
+      0x99003b24 sub callvalue or not_found jumpi
+      ADD_LIQUIDITY_INTERNAL()
+
+    // allowance(address,address,uint256)
+    jt_8:
+      0x598af9e7 sub callvalue or not_found jumpi
+      ALLOWANCE()
+
+    // approve(address,uint256,uint256)
+    jt_19:
+      0x426a8493 sub callvalue or not_found jumpi
+      APPROVE()
+
+    // balanceOf(address,uint256)
+    jt_14:
+      0x00fdd58e sub callvalue or not_found jumpi
+      BALANCE_OF()
+
+    // deposit(address,uint256)
+    jt_24:
+      0x47e7ef24 sub callvalue or not_found jumpi
+      DEPOSIT()
+
+    // isOperator(address,address)
+    jt_13:
+      0xb6363cf2 sub callvalue or not_found jumpi
+      IS_OPERATOR()
+
+    // oracles(bytes32)
+    jt_7:
+      0xa81a2677 sub callvalue or not_found jumpi
+      ORACLES()
+
+    // poolId(address,address)
+    jt_0:
+      0x1338aa1d sub callvalue or not_found jumpi
+      POOL_ID()
+
+    // pools(bytes32)
+    jt_21:
+      0xb5217bb4 sub callvalue or not_found jumpi
+      POOLS()
+
+    // removeLiquidity(address,address,uint256,uint256,uint256,uint256)
+    jt_3:
+      0x44483d53 sub callvalue or not_found jumpi
+      REMOVE_LIQUIDITY()
+
+    // removeLiquidityInternal(address,address,uint256,uint256,uint256,uint256)
+    jt_4:
+      0x060efbb8 sub callvalue or not_found jumpi
+      REMOVE_LIQUIDITY_INTERNAL()
+
+    // setOperator(address,bool)
+    jt_9:
+      0x558a7297 sub callvalue or not_found jumpi
+      SET_OPERATOR()
+
+    // supportsInterface(bytes4)
+    jt_31:
+      0x01ffc9a7 sub callvalue or not_found jumpi
+      SUPPORTS_INTERFACE()
+
+    // swapExactIn(address[],uint256,uint256,address,uint256)
+    jt_26:
+      0xc2f15fb2 sub callvalue or not_found jumpi
+      SWAP_EXACT_IN()
+
+    // swapFromInternal(address[],uint256,uint256,address,uint256)
+    jt_10:
+      0xcc8dd5c9 sub callvalue or not_found jumpi
+      SWAP_FROM_INTERNAL()
+
+    // swapToInternal(address[],uint256,uint256,uint256)
+    jt_11:
+      0x17542fdd sub callvalue or not_found jumpi
+      SWAP_TO_INTERNAL()
+
+    // totalSupply(uint256)
+    jt_29:
+      0xbd85b039 sub callvalue or not_found jumpi
+      TOTAL_SUPPLY()
+
+    // transfer(address,uint256,uint256)
+    jt_20:
+      0x095bcdb6 sub callvalue or not_found jumpi
+      TRANSFER()
+
+    // transferFrom(address,address,uint256,uint256)
+    jt_27:
+      0xfe99049a sub callvalue or not_found jumpi
+      TRANSFER_FROM()
+
+    // withdraw(address,uint256)
+    jt_28:
+      0xf3fef3a3 sub callvalue or not_found jumpi
+      WITHDRAW()
+}
