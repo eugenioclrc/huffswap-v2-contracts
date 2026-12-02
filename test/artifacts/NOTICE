@@ -1,0 +1,21 @@
+Third-party files in test/artifacts/: Uniswap V2 build artifacts
+
+The JSON files in this directory are build outputs (ABI and EVM bytecode) of the Uniswap V2 contracts, as
+published on npm. They are licensed under GPL-3.0-or-later, not under this repository's MIT license; the license
+text is in LICENSE-GPL-3.0, copied from the npm packages below. Only the tests use them: they deploy the Uniswap
+V2 bytecode to compare the vault with Uniswap V2.
+
+Each file below names its npm package and version, the tarball and its integrity (the sha512 the registry
+records, checked on download), the package's upstream repository and license, and what differs from the file in
+the package.
+
+UniswapV2Pair.json
+  package    @uniswap/v2-core 1.0.1, build/UniswapV2Pair.json
+  tarball    https://registry.npmjs.org/@uniswap/v2-core/-/v2-core-1.0.1.tgz
+  integrity  sha512-MtybtkUPSyysqLY2U210NBDeCHX+ltHt3oADGdjqoThZaFRDKwM6k1Nb3F0A3hk5hwuQvytFWhrWHOEq6nVJ8Q==
+  upstream   https://github.com/Uniswap/uniswap-v2-core (npm gitHead 4dd59067c76dea4a0e8e4bfdda41877a6b16dedc)
+  license    GPL-3.0-or-later
+  changes    abi, evm (bytecode and deployedBytecode), interface and metadata are unmodified. The file drops the
+             top-level "bytecode" key, a copy of evm.bytecode.object that forge's deployCode and vm.getCode
+             reject as a duplicate field, and is indented with 4 spaces instead of 2.
+  used by    test/invariant/VaultDifferential.t.sol
