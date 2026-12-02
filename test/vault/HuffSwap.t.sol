@@ -109,12 +109,32 @@ contract VaultDifferentialTestHuff is VaultDifferentialTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
     }
+
+    /// Every handler action but swapExactOut: the BALLS/Huff vault does not have the exact-output swaps yet.
+    function _targets() internal override {
+        bytes4[] memory selectors = new bytes4[](8);
+        selectors[0] = h.addLiquidity.selector;
+        selectors[1] = h.removeLiquidity.selector;
+        selectors[2] = h.swap.selector;
+        selectors[3] = h.deposit.selector;
+        selectors[4] = h.withdraw.selector;
+        selectors[5] = h.transfer.selector;
+        selectors[6] = h.donate.selector;
+        selectors[7] = h.warp.selector;
+        targetSelector(FuzzSelector({addr: address(h), selectors: selectors}));
+        targetContract(address(h));
+    }
 }
 
 /// Gas of the Huff vault (forge test --mc VaultGasTestHuff -vv).
 contract VaultGasTestHuff is VaultGasTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
+    }
+
+    /// the BALLS/Huff vault does not have the exact-output swaps yet
+    function test_gasExactOut() public override {
+        vm.skip(true);
     }
 }
 

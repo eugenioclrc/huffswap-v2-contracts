@@ -26,6 +26,8 @@ contract VaultHandler is Test {
     address[3] public actors = [makeAddr("A"), makeAddr("B"), makeAddr("C")];
 
     string[4] internal SWAP_OPS = ["swapInternal", "swapExactIn", "swapToInternal", "swapFromInternal"];
+    string[4] internal SWAP_OUT_OPS =
+        ["swapExactOutInternal", "swapExactOut", "swapExactOutToInternal", "swapExactOutFromInternal"];
 
     string public failure;
     mapping(bytes32 => uint256) public calls;
@@ -221,6 +223,86 @@ contract VaultHandler is Test {
         _compare(op);
     }
 
+    /// V2 amountIn for an exact amountOut on the pair's current reserves (1 when the pair cannot pay it: it reverts)
+    function _quoteIn(bool zeroForOne, uint256 amountOut) internal view returns (uint256) {
+        (uint112 r0, uint112 r1,) = uni.getReserves();
+        (uint256 rIn, uint256 rOut) = zeroForOne ? (uint256(r0), uint256(r1)) : (uint256(r1), uint256(r0));
+        if (amountOut >= rOut) return 1;
+        return rIn * amountOut * 1000 / ((rOut - amountOut) * 997) + 1;
+    }
+
+    /// one of the four exact-output variants on the vault, the V2 formula and a plain swap on the pair
+    function swapExactOut(uint256 amountOut, bool zeroForOne, uint8 variant, uint8 who) external {
+        (uint112 r0, uint112 r1,) = uni.getReserves();
+        if (r0 == 0 || r1 == 0) return;
+        address a = actors[who % 3];
+        variant %= 4;
+        {
+            uint256 reserveOut = zeroForOne ? r1 : r0;
+            amountOut = bound(amountOut, 1, reserveOut + reserveOut / 8); // above the reserve it must revert
+        }
+        _exactOutCase(a, zeroForOne, variant, amountOut, _quoteIn(zeroForOne, amountOut));
+    }
+
+    function _exactOutCase(address a, bool zeroForOne, uint8 variant, uint256 amountOut, uint256 amountIn) internal {
+        string memory op = SWAP_OUT_OPS[variant];
+        _fundExactOut(a, zeroForOne, variant, amountIn);
+        uint256 heldOut = _held(a, zeroForOne, variant);
+        uint256 heldIn = _heldIn(a, zeroForOne, variant);
+        (bool okV, bytes memory rV) = _vaultSwapOut(a, zeroForOne, variant, amountOut, amountIn);
+        bool okU = _uniSwap(a, zeroForOne, amountIn, amountOut);
+        _sameOutcome(op, okV, okU);
+        if (okV && okU) {
+            if (rV.length != 32 || abi.decode(rV, (uint256)) != amountIn) {
+                _fail(string.concat(op, ": amountIn differs from the V2 formula"));
+            }
+            if (_held(a, zeroForOne, variant) != heldOut + amountOut) {
+                _fail(string.concat(op, ": receiver did not get exactly amountOut"));
+            }
+            if (_heldIn(a, zeroForOne, variant) + amountIn != heldIn) {
+                _fail(string.concat(op, ": charged something other than amountIn"));
+            }
+        }
+        _compare(op);
+    }
+
+    /// the actor's balance of the input token where this variant charges it: internal for 0 and 3, wallet for 1 and 2
+    function _heldIn(address a, bool zeroForOne, uint8 variant) internal view returns (uint256) {
+        MockERC20 tIn = zeroForOne ? v0 : v1;
+        return variant == 0 || variant == 3 ? vault.balanceOf(a, _tid(tIn)) : tIn.balanceOf(a);
+    }
+
+    /// gives the actor exactly the V2 input, in the wallet or deposited, where the variant takes it from
+    function _fundExactOut(address a, bool zeroForOne, uint8 variant, uint256 amountIn) internal {
+        MockERC20 tIn = zeroForOne ? v0 : v1;
+        _give(tIn, a, amountIn);
+        if (variant == 0 || variant == 3) {
+            vm.prank(a);
+            vault.deposit(address(tIn), amountIn);
+        }
+    }
+
+    /// 0 swapExactOutInternal, 1 swapExactOut (wallet to wallet), 2 swapExactOutToInternal, 3 swapExactOutFromInternal;
+    /// amountInMax is the exact V2 input, so the vault must not need a wei more
+    function _vaultSwapOut(address a, bool zeroForOne, uint8 variant, uint256 amountOut, uint256 amountIn)
+        internal
+        returns (bool, bytes memory)
+    {
+        address[] memory path = new address[](2);
+        (path[0], path[1]) = zeroForOne ? (address(v0), address(v1)) : (address(v1), address(v0));
+        if (variant == 0) {
+            return _vault(a, abi.encodeCall(vault.swapExactOutInternal, (path, amountOut, amountIn, block.timestamp)));
+        }
+        if (variant == 1) {
+            return _vault(a, abi.encodeCall(vault.swapExactOut, (path, amountOut, amountIn, a, block.timestamp)));
+        }
+        if (variant == 2) {
+            return _vault(a, abi.encodeCall(vault.swapExactOutToInternal, (path, amountOut, amountIn, block.timestamp)));
+        }
+        return
+            _vault(a, abi.encodeCall(vault.swapExactOutFromInternal, (path, amountOut, amountIn, a, block.timestamp)));
+    }
+
     /// the actor's balance of the output token where this variant delivers it: internal for 0 and 2, wallet for 1 and 3
     function _held(address a, bool zeroForOne, uint8 variant) internal view returns (uint256) {
         MockERC20 tOut = zeroForOne ? v1 : v0;
@@ -321,12 +403,17 @@ contract VaultDifferentialTest is Test {
 
     function setUp() public {
         h = new VaultHandler(_deployVault());
+        _targets();
+    }
+
+    /// The actions the campaign calls: every handler function here, a subset in the *Huff subclass.
+    function _targets() internal virtual {
         targetContract(address(h));
     }
 
     /// how often each action succeeded on both sides, to see that the campaign reaches every path
     function afterInvariant() public {
-        string[8] memory ops = [
+        string[12] memory ops = [
             "addWallet",
             "addInternal",
             "removeWallet",
@@ -334,7 +421,11 @@ contract VaultDifferentialTest is Test {
             "swapInternal",
             "swapExactIn",
             "swapToInternal",
-            "swapFromInternal"
+            "swapFromInternal",
+            "swapExactOutInternal",
+            "swapExactOut",
+            "swapExactOutToInternal",
+            "swapExactOutFromInternal"
         ];
         for (uint256 i; i < ops.length; i++) {
             emit log_named_uint(string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));

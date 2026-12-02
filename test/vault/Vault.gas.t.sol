@@ -175,6 +175,42 @@ contract VaultBot {
         gasUsed = g - gasleft();
     }
 
+    function vaultSwapExactOutInternal(address[] calldata path, uint256 amountOut)
+        external
+        returns (uint256 gasUsed, uint256 amountIn)
+    {
+        uint256 g = gasleft();
+        amountIn = vault.swapExactOutInternal(path, amountOut, type(uint256).max, block.timestamp);
+        gasUsed = g - gasleft();
+    }
+
+    function vaultSwapExactOut(address[] calldata path, uint256 amountOut)
+        external
+        returns (uint256 gasUsed, uint256 amountIn)
+    {
+        uint256 g = gasleft();
+        amountIn = vault.swapExactOut(path, amountOut, type(uint256).max, address(this), block.timestamp);
+        gasUsed = g - gasleft();
+    }
+
+    function vaultSwapExactOutToInternal(address[] calldata path, uint256 amountOut)
+        external
+        returns (uint256 gasUsed, uint256 amountIn)
+    {
+        uint256 g = gasleft();
+        amountIn = vault.swapExactOutToInternal(path, amountOut, type(uint256).max, block.timestamp);
+        gasUsed = g - gasleft();
+    }
+
+    function vaultSwapExactOutFromInternal(address[] calldata path, uint256 amountOut)
+        external
+        returns (uint256 gasUsed, uint256 amountIn)
+    {
+        uint256 g = gasleft();
+        amountIn = vault.swapExactOutFromInternal(path, amountOut, type(uint256).max, address(this), block.timestamp);
+        gasUsed = g - gasleft();
+    }
+
     function addLiquidity(address t0, address t1, uint256 amount, bool fromWallet) external returns (uint256 gasUsed) {
         uint256 g = gasleft();
         if (fromWallet) vault.addLiquidity(t0, t1, amount, amount, 0, 0, block.timestamp);
@@ -443,6 +479,42 @@ contract VaultGasTest is Test {
             abi.encodeCall(bot.vaultSwapFromInternal, (twoHops, AMOUNT_IN)),
             out2
         );
+    }
+
+    /// The four exact-output swaps, 1 and 2 hops, for the amountOut that AMOUNT_IN buys on exact input
+    /// (forge test --mt test_gasExactOut -vv). Each must pull or debit at most AMOUNT_IN.
+    function test_gasExactOut() public virtual {
+        vm.warp(block.timestamp + 12);
+        address[] memory oneHop = _path(A, B);
+        address[] memory twoHops = _path(A, B, C);
+        _exactOutRows("1 hop  | ", oneHop, outsUni1[0][1]);
+        _exactOutRows("2 hops | ", twoHops, outsUni2[1][1]);
+    }
+
+    function _exactOutRows(string memory label, address[] memory path, uint256 amountOut) internal {
+        _exactOutRow(
+            string.concat(label, "vault swapExactOutInternal"),
+            abi.encodeCall(bot.vaultSwapExactOutInternal, (path, amountOut))
+        );
+        _exactOutRow(
+            string.concat(label, "vault swapExactOut (wallet to wallet)"),
+            abi.encodeCall(bot.vaultSwapExactOut, (path, amountOut))
+        );
+        _exactOutRow(
+            string.concat(label, "vault swapExactOutToInternal (pull)"),
+            abi.encodeCall(bot.vaultSwapExactOutToInternal, (path, amountOut))
+        );
+        _exactOutRow(
+            string.concat(label, "vault swapExactOutFromInternal (push)"),
+            abi.encodeCall(bot.vaultSwapExactOutFromInternal, (path, amountOut))
+        );
+    }
+
+    function _exactOutRow(string memory name, bytes memory botCall) internal {
+        (uint256 gasUsed, uint256 amountIn, int64 refund) = _measure(botCall);
+        assertGt(amountIn, 0, "exact out must charge something");
+        assertLe(amountIn, AMOUNT_IN, "exact out cannot cost more than the exact-in amount that buys the same");
+        _logRow(name, gasUsed, refund);
     }
 
     // ---- helpers ----
