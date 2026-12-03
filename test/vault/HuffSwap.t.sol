@@ -17,112 +17,12 @@ contract SwapTestHuff is SwapTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
     }
-
-    // The BALLS/Huff vault does not have the exact-output swaps yet (router-free plan, Task 4): skip their tests.
-    function test_swapExactOutInternalMatchesV2Formula() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutMultiHop() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutRoundTripSamePool() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutSamePoolSameDirectionTwice() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutAmountEdges() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutEarlierPoolOverflow() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutMaxIn() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutChecks() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutPullsExactAndPushes() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutToInternalPullsExact() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutFromInternalDebitsAndPushes() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutFeeOnTransferInputReverts() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutOverDeliveringInputReverts() public override {
-        vm.skip(true);
-    }
-
-    function test_reentrantSwapExactOutBlocked() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutLedgerOnlyDuringPullKeepsVaultSolvent() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutApproveDuringPullSucceeds() public override {
-        vm.skip(true);
-    }
-
-    function testFuzz_exactOutKeepsK(uint256, uint256, uint256, uint256, bool) public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutInternalEventsReverseDirection() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutCheckOrder() public override {
-        vm.skip(true);
-    }
-
-    function test_exactOutOutputPushFails() public override {
-        vm.skip(true);
-    }
-
-    function test_swapExactOutFailingPullReverts() public override {
-        vm.skip(true);
-    }
 }
 
 /// The Huff vault against UniswapV2Pair under random call sequences.
 contract VaultDifferentialTestHuff is VaultDifferentialTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
-    }
-
-    /// Every handler action but swapExactOut: the BALLS/Huff vault does not have the exact-output swaps yet.
-    function _targets() internal override {
-        bytes4[] memory selectors = new bytes4[](8);
-        selectors[0] = h.addLiquidity.selector;
-        selectors[1] = h.removeLiquidity.selector;
-        selectors[2] = h.swap.selector;
-        selectors[3] = h.deposit.selector;
-        selectors[4] = h.withdraw.selector;
-        selectors[5] = h.transfer.selector;
-        selectors[6] = h.donate.selector;
-        selectors[7] = h.warp.selector;
-        targetSelector(FuzzSelector({addr: address(h), selectors: selectors}));
-        targetContract(address(h));
     }
 }
 
@@ -131,22 +31,12 @@ contract VaultGasTestHuff is VaultGasTest {
     function _deployVault() internal override returns (HuffSwapVault) {
         return HuffSwapVault(deployVault(vm));
     }
-
-    /// the BALLS/Huff vault does not have the exact-output swaps yet
-    function test_gasExactOut() public override {
-        vm.skip(true);
-    }
 }
 
-/// The four swaps on both implementations: same return or revert data, same logs, same state afterwards.
-contract HuffVaultSwapTest is VaultEquivalence {
-    enum V {
-        Internal,
-        ExactIn,
-        ToInternal,
-        FromInternal
-    }
-
+/// Both vaults with the tokens a, b and c, the pools a/b and b/c (1000e18 a side, bob's liquidity), and alice
+/// holding 500e18 of each token in each vault and in her wallet: the setup of the swap equivalence suites (the
+/// exact-input swaps below, the exact-output ones in HuffSwapOut.t.sol).
+abstract contract HuffSwapFixture is VaultEquivalence {
     uint256 constant ADDRESS_MASK = type(uint160).max;
     uint256 constant BALANCE_TAG = 1 << 160;
 
@@ -193,17 +83,6 @@ contract HuffVaultSwapTest is VaultEquivalence {
         _same(bob, abi.encodeCall(IVault.addLiquidityInternal, (address(t0), address(t1), a0, a1, 0, 0, block.timestamp)));
     }
 
-    function _sel(V v) internal pure returns (bytes4) {
-        if (v == V.Internal) return IVault.swapInternal.selector;
-        if (v == V.ExactIn) return IVault.swapExactIn.selector;
-        if (v == V.ToInternal) return IVault.swapToInternal.selector;
-        return IVault.swapFromInternal.selector;
-    }
-
-    function _hasTo(V v) internal pure returns (bool) {
-        return v == V.ExactIn || v == V.FromInternal;
-    }
-
     function _p(address x, address y) internal pure returns (uint256[] memory p) {
         p = new uint256[](2);
         (p[0], p[1]) = (uint256(uint160(x)), uint256(uint160(y)));
@@ -212,19 +91,6 @@ contract HuffVaultSwapTest is VaultEquivalence {
     function _p(address x, address y, address z) internal pure returns (uint256[] memory p) {
         p = new uint256[](3);
         (p[0], p[1], p[2]) = (uint256(uint160(x)), uint256(uint160(y)), uint256(uint160(z)));
-    }
-
-    function _enc(V v, uint256[] memory path, uint256 amountIn, uint256 minOut, address to, uint256 deadline)
-        internal
-        pure
-        returns (bytes memory)
-    {
-        if (_hasTo(v)) return abi.encodeWithSelector(_sel(v), path, amountIn, minOut, to, deadline);
-        return abi.encodeWithSelector(_sel(v), path, amountIn, minOut, deadline);
-    }
-
-    function _swap(V v, uint256[] memory path, uint256 amountIn) internal returns (bytes memory) {
-        return _same(alice, _enc(v, path, amountIn, 0, carol, block.timestamp));
     }
 
     /// pools, oracles, supplies and every balance agree between both vaults.
@@ -262,6 +128,40 @@ contract HuffVaultSwapTest is VaultEquivalence {
         for (uint256 k; k < 5; k++) {
             assertEq(huff.balanceOf(who[k], id), sol.balanceOf(who[k], id), "balance");
         }
+    }
+}
+
+/// The four exact-input swaps on both implementations: same return or revert data, same logs, same state afterwards.
+contract HuffVaultSwapTest is HuffSwapFixture {
+    enum V {
+        Internal,
+        ExactIn,
+        ToInternal,
+        FromInternal
+    }
+
+    function _sel(V v) internal pure returns (bytes4) {
+        if (v == V.Internal) return IVault.swapInternal.selector;
+        if (v == V.ExactIn) return IVault.swapExactIn.selector;
+        if (v == V.ToInternal) return IVault.swapToInternal.selector;
+        return IVault.swapFromInternal.selector;
+    }
+
+    function _hasTo(V v) internal pure returns (bool) {
+        return v == V.ExactIn || v == V.FromInternal;
+    }
+
+    function _enc(V v, uint256[] memory path, uint256 amountIn, uint256 minOut, address to, uint256 deadline)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        if (_hasTo(v)) return abi.encodeWithSelector(_sel(v), path, amountIn, minOut, to, deadline);
+        return abi.encodeWithSelector(_sel(v), path, amountIn, minOut, deadline);
+    }
+
+    function _swap(V v, uint256[] memory path, uint256 amountIn) internal returns (bytes memory) {
+        return _same(alice, _enc(v, path, amountIn, 0, carol, block.timestamp));
     }
 
     // ---- the four swaps

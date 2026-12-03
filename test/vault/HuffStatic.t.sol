@@ -34,7 +34,7 @@ contract StaticReentrantToken is MockERC20 {
 /// a STATICCALL frame is an exceptional halt: empty returndata, all forwarded gas consumed. The Huff port has to
 /// halt at the same point for every mutating function, including the ones that make no external call.
 contract HuffStaticTest is VaultEquivalence {
-    uint256 constant FUNCTIONS = 14;
+    uint256 constant FUNCTIONS = 18;
     /// Functions 0..3 (transfer, transferFrom, approve, setOperator) have no lock, so no TSTORE: in a static
     /// frame they halt at their SSTORE or LOG, and a check that fails before it reverts with its custom error.
     uint256 constant LEDGER_ONLY = 4;
@@ -66,7 +66,7 @@ contract HuffStaticTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[14] memory n = [
+        string[18] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -80,7 +80,11 @@ contract HuffStaticTest is VaultEquivalence {
             "swapInternal",
             "swapExactIn",
             "swapToInternal",
-            "swapFromInternal"
+            "swapFromInternal",
+            "swapExactOut",
+            "swapExactOutInternal",
+            "swapExactOutToInternal",
+            "swapExactOutFromInternal"
         ];
         return n[i];
     }
@@ -113,7 +117,12 @@ contract HuffStaticTest is VaultEquivalence {
         if (i == 10) return abi.encodeCall(IVault.swapInternal, (path, 1e18, 0, ts));
         if (i == 11) return abi.encodeCall(IVault.swapExactIn, (path, 1e18, 0, other, ts));
         if (i == 12) return abi.encodeCall(IVault.swapToInternal, (path, 1e18, 0, ts));
-        return abi.encodeCall(IVault.swapFromInternal, (path, 1e18, 0, other, ts));
+        if (i == 13) return abi.encodeCall(IVault.swapFromInternal, (path, 1e18, 0, other, ts));
+        uint256 max = type(uint256).max;
+        if (i == 14) return abi.encodeCall(IVault.swapExactOut, (path, 1e18, max, other, ts));
+        if (i == 15) return abi.encodeCall(IVault.swapExactOutInternal, (path, 1e18, max, ts));
+        if (i == 16) return abi.encodeCall(IVault.swapExactOutToInternal, (path, 1e18, max, ts));
+        return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1e18, max, other, ts));
     }
 
     function _static(HuffSwapVault v, bytes memory data) internal view returns (bool ok, bytes memory ret) {
@@ -148,7 +157,9 @@ contract HuffStaticTest is VaultEquivalence {
     /// The same calls outside a static frame still work: the lock write must not break the normal path.
     function test_sameCallsOutsideStaticFrameStillMatch() public {
         for (uint256 i; i < FUNCTIONS; i++) {
-            _same(address(this), _calldata(i, true));
+            bytes memory ret = _same(address(this), _calldata(i, true));
+            // the exact-output swaps' good calls succeed here, so their halt above is not an earlier failure
+            if (i >= 14) assertEq(ret.length, 32, string.concat(_name(i), ": good args did not succeed"));
             _same(address(this), _calldata(i, false));
         }
     }

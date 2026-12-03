@@ -341,6 +341,105 @@ contract EquivalenceHandler is Test {
         );
     }
 
+    // ------------------------------------------------------------ exact-output swaps
+
+    /// a small amount to receive: whole tokens up to 1000, dust, or any amount up to 1e21 (zero included)
+    function _amountOut(uint256 raw) internal pure returns (uint256) {
+        uint256 kind = raw % 4;
+        if (kind == 0) return ((raw >> 8) % 1000 + 1) * 1e18;
+        if (kind == 1) return (raw >> 8) % 1000;
+        return bound(raw >> 8, 0, 1e21);
+    }
+
+    /// What the reference charges for amountOut along path: its _routeOut on a copy of the pools, from the last
+    /// hop to the first, a pool that comes back seeing the later hop's write; 0 when a hop would revert.
+    function _quoteIn(address[] memory path, uint256 amountOut) internal view returns (uint256 amountIn) {
+        uint256 hops = path.length - 1;
+        bytes32[] memory pid = new bytes32[](hops);
+        uint256[] memory r0 = new uint256[](hops);
+        uint256[] memory r1 = new uint256[](hops);
+        amountIn = amountOut;
+        for (uint256 h = hops; h != 0; --h) {
+            (address x, address y) = (path[h - 1], path[h]);
+            bool zeroForOne = x < y;
+            uint256 k = h - 1;
+            pid[k] = zeroForOne ? sol.poolId(x, y) : sol.poolId(y, x);
+            (uint112 s0, uint112 s1,) = sol.pools(pid[k]);
+            (r0[k], r1[k]) = (s0, s1);
+            for (uint256 j = h; j < hops; j++) {
+                if (pid[j] == pid[k]) {
+                    (r0[k], r1[k]) = (r0[j], r1[j]);
+                    break;
+                }
+            }
+            (uint256 rIn, uint256 rOut) = zeroForOne ? (r0[k], r1[k]) : (r1[k], r0[k]);
+            if (amountIn == 0 || rIn == 0 || amountIn >= rOut) return 0;
+            uint256 needed = rIn * amountIn * 1000 / ((rOut - amountIn) * 997) + 1;
+            if (rIn + needed > type(uint112).max) return 0;
+            (r0[k], r1[k]) = zeroForOne ? (rIn + needed, rOut - amountIn) : (rOut - amountIn, rIn + needed);
+            amountIn = needed;
+        }
+    }
+
+    /// the input limit: no limit, exactly the quote, one below it, or a random one
+    function _maxIn(uint256 raw, uint256 quote) internal pure returns (uint256) {
+        uint256 kind = raw % 4;
+        if (kind == 0) return type(uint256).max;
+        if (kind == 1) return quote;
+        if (kind == 2) return quote == 0 ? 0 : quote - 1;
+        return bound(raw >> 8, 0, 1e22);
+    }
+
+    function swapExactOutInternal(uint8 who, uint256 pathSeed, uint256 raw, uint256 maxRaw) external {
+        address[] memory path = _path(pathSeed);
+        uint256 out = _amountOut(raw);
+        uint256 maxIn = _maxIn(maxRaw, _quoteIn(path, out));
+        _both(
+            "swapExactOutInternal",
+            _actor(who),
+            abi.encodeCall(IVault.swapExactOutInternal, (path, out, maxIn, _deadline(raw >> 64)))
+        );
+    }
+
+    function swapExactOut(uint8 who, uint8 to, uint256 pathSeed, uint256 raw, uint256 maxRaw) external {
+        address[] memory path = _path(pathSeed);
+        address a = _actor(who);
+        uint256 out = _amountOut(raw);
+        uint256 quote = _quoteIn(path, out);
+        _fund(a, MockERC20(path[0]), quote);
+        address r = to % 4 == 3 ? address(0) : _actor(to);
+        _both(
+            "swapExactOut",
+            a,
+            abi.encodeCall(IVault.swapExactOut, (path, out, _maxIn(maxRaw, quote), r, _deadline(raw >> 64)))
+        );
+    }
+
+    function swapExactOutToInternal(uint8 who, uint256 pathSeed, uint256 raw, uint256 maxRaw) external {
+        address[] memory path = _path(pathSeed);
+        address a = _actor(who);
+        uint256 out = _amountOut(raw);
+        uint256 quote = _quoteIn(path, out);
+        _fund(a, MockERC20(path[0]), quote);
+        _both(
+            "swapExactOutToInternal",
+            a,
+            abi.encodeCall(IVault.swapExactOutToInternal, (path, out, _maxIn(maxRaw, quote), _deadline(raw >> 64)))
+        );
+    }
+
+    function swapExactOutFromInternal(uint8 who, uint8 to, uint256 pathSeed, uint256 raw, uint256 maxRaw) external {
+        address[] memory path = _path(pathSeed);
+        uint256 out = _amountOut(raw);
+        uint256 maxIn = _maxIn(maxRaw, _quoteIn(path, out));
+        address r = to % 4 == 3 ? address(0) : _actor(to);
+        _both(
+            "swapExactOutFromInternal",
+            _actor(who),
+            abi.encodeCall(IVault.swapExactOutFromInternal, (path, out, maxIn, r, _deadline(raw >> 64)))
+        );
+    }
+
     // ------------------------------------------------------------ environment
 
     /// tokens sent straight to both vaults: nobody owns them
@@ -373,7 +472,7 @@ contract VaultEquivalenceInvariant is Test {
 
     /// how often each action succeeded and reverted, to see that the campaign reaches every path
     function afterInvariant() public {
-        string[14] memory ops = [
+        string[18] memory ops = [
             "deposit",
             "withdraw",
             "transfer",
@@ -387,7 +486,11 @@ contract VaultEquivalenceInvariant is Test {
             "swapInternal",
             "swapExactIn",
             "swapToInternal",
-            "swapFromInternal"
+            "swapFromInternal",
+            "swapExactOutInternal",
+            "swapExactOut",
+            "swapExactOutToInternal",
+            "swapExactOutFromInternal"
         ];
         for (uint256 i; i < ops.length; i++) {
             emit log_named_uint(string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));

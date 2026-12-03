@@ -15,11 +15,13 @@
 ///                                        setOperator and the shared _PULL / _CREDIT / _DEBIT / _EMIT_TRANSFER
 ///        src/vault/huff/Liquidity.balls  addLiquidity(Internal), removeLiquidity(Internal), the pool update
 ///        src/vault/huff/Swap.balls       swapInternal, swapExactIn, swapToInternal, swapFromInternal, one hop
+///        src/vault/huff/SwapOut.balls    swapExactOut, swapExactOutInternal, swapExactOutToInternal,
+///                                        swapExactOutFromInternal, one exact-output hop
 ///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY
 ///        src/libraries/*.huff            the repo's shared macros: REQUIRE (Errors), MIN / SQRT / TERNARY
 ///                                        (SafeMath), ERC20_TRANSFER (SafeERC20), LOCK / UNLOCK (ReentrancyGuard)
 ///      BALLS compiles each X.balls into X.huff; build.sh then writes main.huff = this file followed by Slots,
-///      Ledger, Liquidity, Swap and Views. main.huff and the part .huff files are generated: edit the .balls
+///      Ledger, Liquidity, Swap, SwapOut and Views. main.huff and the part .huff files are generated: edit the .balls
 ///      sources and this file, never the output.
 ///
 ///      Build and test
@@ -31,7 +33,7 @@
 ///      test/vault/Huff*.t.sol rerun the Solidity suites against the Huff build and send the same calls to both
 ///      vaults, asserting the same success, return or revert data and logs; test/invariant/VaultEquivalence.t.sol
 ///      does the same under random call sequences.
-///      build.sh regenerates every BALLS target in this repo: the five vault parts above and the two BALLS
+///      build.sh regenerates every BALLS target in this repo: the six vault parts above and the two BALLS
 ///      libraries the vault includes (src/libraries/SafeMath.balls and SafeERC20.balls). It needs BALLS 0.0.4,
 ///      the version the committed .huff files were built with, and stops otherwise; with it,
 ///      `FORCE=1 bash build.sh` rebuilds them byte for byte.
@@ -75,10 +77,13 @@
 ///           ids). The first mint locks MINIMUM_LIQUIDITY on address(0), which never calls and so never burns,
 ///           moves or approves them: a pool's supply never returns to 0, and a burn has shares < supply.
 ///        4. Live reserves: supply != 0 implies reserve0 != 0 and reserve1 != 0 (proof in Liquidity.balls).
-///        5. uint112: reserves fit in 112 bits (the pool word packs them), and so does every amount added to a
-///           reserve: the desired amounts and a swap's first input are checked against type(uint112).max
-///           (Overflow()), _PULL never returns more than it was asked for, and a later hop's input is the
-///           previous hop's output, below a reserve.
+///        5. uint112: reserves fit in 112 bits (the pool word packs them): every new reserve is checked against
+///           type(uint112).max (Overflow()) before it is written, and the sum that makes it cannot wrap. In
+///           liquidity and exact-input swaps every amount added to a reserve fits in 112 bits itself: the desired
+///           amounts and a swap's first input are checked against type(uint112).max (Overflow()), _PULL never
+///           returns more than it was asked for, and a later hop's input is the previous hop's output, below a
+///           reserve. An exact-output hop's input can pass 2^112 before its Overflow() check, but _QUOTE_IN keeps
+///           it below 2^234 (SwapOut.balls), so reserveIn + amountIn stays below 2^235.
 ///
 ///      Memory. There is no free memory pointer. Scratch (0x00..0x7f) holds slot preimages, token calls, event
 ///      data and return data; each write is consumed (hashed, logged, sent or returned) before the next one
@@ -139,7 +144,7 @@
 /// Reads an address from calldata at a computed position. Dirty upper bits revert with empty data, as
 /// Solidity's decoder does when an element of a calldata address[] is accessed (invariant 1). Reads path[0]
 /// and path[i + 2] in Swap.balls (path[1] goes through FIRST_HOP_CHECKS; fixed-position arguments through
-/// REVERT_EMPTY_IF).
+/// REVERT_EMPTY_IF) and every path element in SwapOut.balls.
 /// Stack: [pos] -> [address]. Reverts: empty data.
 #define macro LOAD_ADDRESS() = takes(1) returns(1) {
     // [pos]
@@ -151,7 +156,7 @@
 
 /// Reverts with empty data when cond is non-zero, the way Solidity's ABI decoder rejects calldata. Every
 /// function that takes arguments ors all of its decoder checks into one cond: calldata shorter than its static
-/// head, an address with dirty upper bits, a bool above 1, a bytes4 with low bytes set, and for the four swaps
+/// head, an address with dirty upper bits, a bool above 1, a bytes4 with low bytes set, and for the eight swaps
 /// the address[] offset, length and bounds (_DECODE_PATH in Swap.balls). swapInternal adds callvalue, which
 /// the dispatcher does not check for it. Stack: [cond] -> [].
 #define macro REVERT_EMPTY_IF() = takes(1) returns(0) {
@@ -176,7 +181,7 @@
 // ---- Reentrancy
 
 /// Reentrancy guard of a pool function that makes no external call (addLiquidityInternal,
-/// removeLiquidityInternal, swapInternal): nothing can re-enter it while it runs, so it
+/// removeLiquidityInternal, swapInternal, swapExactOutInternal): nothing can re-enter it while it runs, so it
 /// refuses to start inside another locked call (Reentrancy() = 0xab143c06, like LOCK) and never holds the lock.
 /// Setting and clearing the transient lock around it would be invisible: no other code runs in between, and the
 /// slot ends at 0 either way. The write of 0 back is not for the value: the reference's nonReentrant always
@@ -325,8 +330,8 @@
     done:
 }
 
-/// _update's oracle block for a swapped pool: accumulates the price oracles unless no time passed. _QUOTE
-/// already required both old reserves, so elapsed is the only condition left.
+/// _update's oracle block for a swapped pool: accumulates the price oracles unless no time passed. _QUOTE (or
+/// _QUOTE_IN, SwapOut.balls) already required both old reserves, so elapsed is the only condition left.
 /// Stack: [packed, id, elapsed] -> [] (packed: the pool word before the swap, id: its poolId). Storage:
 /// writes slots poolId + 1 and poolId + 2.
 #define macro SWAP_TWAP_IF() = takes(3) returns(0) {
@@ -335,6 +340,43 @@
     done jump
     none:
     pop pop pop
+    done:
+}
+
+// ---- SwapOut (SwapOut.balls)
+
+/// _routeOut's loop: runs the hops of the path from the last pool to the first. last and first are the calldata
+/// positions of the last element and of path[0]; the caller has already required two elements or more
+/// (InvalidPath()), so the last pool's hop always runs. Each hop's input is the amount the hop before it in the
+/// path has to deliver, and its tokenIn that hop's tokenOut; the loop ends once the position of tokenIn reaches
+/// first (positions step down by 32 from last - 32). A pool that comes back is read as the later hop left it,
+/// as in the reference. The caller checks amountInMax afterwards, as _routeOut does.
+/// Stack: [first, amountOut, last] -> [amountIn]. Effects: those of the hops (pool word and oracle slots,
+/// scratch, Sync and Swap logs, the last pool's first) and their reverts.
+#define macro HOPS_OUT() = takes(3) returns(1) {
+    // takes: [first, amount, last]
+    _HOPS_OUT_START()                    // [first, inPos, tokenIn, amount, tokenOut, tokenIn]: inPos is the
+                                         // position of tokenIn (last - 32, path[n - 2])
+    loop:
+        dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
+        HOP_OUT_BY_DIRECTION()           // side, whose pool (token, token) has no reserves)
+                                         // [first, inPos, tokenIn, amountIn]
+        dup4 dup4 gt iszero done jumpi   // inPos <= first: no hop left
+        _HOP_OUT_NEXT()                  // [first, inPos - 32, path[i - 2], amountIn, tokenIn, path[i - 2]]
+        loop jump
+    done:
+        swap3 pop pop pop
+}
+
+/// One exact-output hop in the pool's direction (_HOP_OUT_01 when tokenIn < tokenOut, else _HOP_OUT_10).
+/// Stack: [amountOut, tokenOut, tokenIn, zeroForOne] -> [amountIn]. Effects: those of the hop (its reverts, the
+/// pool word and oracle slots, scratch, Sync and Swap).
+#define macro HOP_OUT_BY_DIRECTION() = takes(4) returns(1) {
+    zeroForOne jumpi
+    _HOP_OUT_10()
+    done jump
+    zeroForOne:
+    _HOP_OUT_01()
     done:
 }
 
@@ -674,21 +716,28 @@
 
 #define macro _PULL() = takes(2) returns(1) {
     // takes:                      [amount, token]
+    dup2                        // [amount, token, amount]
+    swap1                       // [amount, amount, token]
+    _PULL_UNCAPPED()            // [amount, _PULL_UNCAPPED<>(token, amount)]
+    MIN()                       // [received]
+    // returns:                    [received]
+}
+
+#define macro _PULL_UNCAPPED() = takes(2) returns(1) {
+    // takes:                      [amount, token]
     dup1                        // [amount, token, token]
     _SELF_BALANCE()             // [amount, token, before]
-    swap1                       // [amount, before, token]
-    dup3                        // [amount, before, token, amount]
-    dup2                        // [amount, before, token, amount, token]
-    _TRANSFER_FROM_CALLER()     // [amount, before, token]
-    _SELF_BALANCE()             // [amount, before, afterPull]
-    dup1                        // [amount, before, afterPull, afterPull]
-    dup3                        // [amount, before, afterPull, afterPull, before]
-    gt                          // [amount, before, afterPull, gt(before, afterPull)]
-    PANIC_IF(0x11)              // [amount, before, afterPull]
-    sub                         // [amount, delta]
-    dup1                        // [amount, delta, delta]
-    REQUIRE(0x98fb561)          // [amount, delta]
-    MIN()                       // [received]
+    swap2                       // [before, token, amount]
+    dup2                        // [before, token, amount, token]
+    _TRANSFER_FROM_CALLER()     // [before, token]
+    _SELF_BALANCE()             // [before, afterPull]
+    dup1                        // [before, afterPull, afterPull]
+    dup3                        // [before, afterPull, afterPull, before]
+    gt                          // [before, afterPull, gt(before, afterPull)]
+    PANIC_IF(0x11)              // [before, afterPull]
+    sub                         // [received]
+    dup1                        // [received, received]
+    REQUIRE(0x98fb561)          // [received]
     // returns:                    [received]
 }
 
@@ -2002,6 +2051,309 @@
     SWAP_TWAP_IF()              // [balance1, balance0, id]
     _STORE_POOL()               // []
     // returns:                    []
+}
+// balls-insert-end
+
+
+// balls-insert-start
+#define macro SWAP_EXACT_OUT() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    0x24                        // [firstPos, 0x24]
+    calldataload                // [firstPos, amountOut]
+    0x64                        // [firstPos, amountOut, 0x64]
+    calldataload                // [firstPos, amountOut, receiver]
+    calldatasize                // [firstPos, amountOut, receiver, calldatasize()]
+    0xa4                        // [firstPos, amountOut, receiver, calldatasize(), 0xa4]
+    gt                          // [firstPos, amountOut, receiver, gt(0xa4, calldatasize())]
+    dup2                        // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), receiver]
+    0xa0                        // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), receiver, 0xa0]
+    shr                         // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), shr(0xa0, receiver)]
+    or                          // [firstPos, amountOut, receiver, or(shr(0xa0, receiver), gt(0xa4, calldatasize()))]
+    dup4                        // [firstPos, amountOut, receiver, or(shr(0xa0, receiver), gt(0xa4, calldatasize())), firstPos]
+    _DECODE_PATH()              // [firstPos, amountOut, receiver, lastPos]
+    dup4                        // [firstPos, amountOut, receiver, lastPos, firstPos]
+    dup4                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut]
+    dup3                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos]
+    dup5                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver]
+    dup5                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos]
+    dup9                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos]
+    0x84                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, 0x84]
+    LOCK()                      // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, 0x84]
+    calldataload                // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, calldataload(0x84)]
+    _CHECK_DEADLINE_AND_PATH()  // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver]
+    _CHECK_TO()                 // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos]
+    _ROUTE_OUT()                // [firstPos, amountOut, receiver, lastPos, amountIn]
+    dup1                        // [firstPos, amountOut, receiver, lastPos, amountIn, amountIn]
+    swap5                       // [amountIn, amountOut, receiver, lastPos, amountIn, firstPos]
+    calldataload                // [amountIn, amountOut, receiver, lastPos, amountIn, calldataload(firstPos)]
+    _PULL_EXACT()               // [amountIn, amountOut, receiver, lastPos]
+    calldataload                // [amountIn, amountOut, receiver, calldataload(lastPos)]
+    ERC20_TRANSFER()            // [amountIn]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro SWAP_EXACT_OUT_FROM_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    0x24                        // [firstPos, 0x24]
+    calldataload                // [firstPos, amountOut]
+    0x64                        // [firstPos, amountOut, 0x64]
+    calldataload                // [firstPos, amountOut, receiver]
+    calldatasize                // [firstPos, amountOut, receiver, calldatasize()]
+    0xa4                        // [firstPos, amountOut, receiver, calldatasize(), 0xa4]
+    gt                          // [firstPos, amountOut, receiver, gt(0xa4, calldatasize())]
+    dup2                        // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), receiver]
+    0xa0                        // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), receiver, 0xa0]
+    shr                         // [firstPos, amountOut, receiver, gt(0xa4, calldatasize()), shr(0xa0, receiver)]
+    or                          // [firstPos, amountOut, receiver, or(shr(0xa0, receiver), gt(0xa4, calldatasize()))]
+    dup4                        // [firstPos, amountOut, receiver, or(shr(0xa0, receiver), gt(0xa4, calldatasize())), firstPos]
+    _DECODE_PATH()              // [firstPos, amountOut, receiver, lastPos]
+    dup4                        // [firstPos, amountOut, receiver, lastPos, firstPos]
+    dup4                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut]
+    dup3                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos]
+    dup5                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver]
+    dup5                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos]
+    dup9                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos]
+    0x84                        // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, 0x84]
+    LOCK()                      // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, 0x84]
+    calldataload                // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver, lastPos, firstPos, calldataload(0x84)]
+    _CHECK_DEADLINE_AND_PATH()  // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos, receiver]
+    _CHECK_TO()                 // [firstPos, amountOut, receiver, lastPos, firstPos, amountOut, lastPos]
+    _ROUTE_OUT()                // [firstPos, amountOut, receiver, lastPos, amountIn]
+    dup1                        // [firstPos, amountOut, receiver, lastPos, amountIn, amountIn]
+    swap5                       // [amountIn, amountOut, receiver, lastPos, amountIn, firstPos]
+    calldataload                // [amountIn, amountOut, receiver, lastPos, amountIn, calldataload(firstPos)]
+    caller                      // [amountIn, amountOut, receiver, lastPos, amountIn, calldataload(firstPos), caller()]
+    _DEBIT()                    // [amountIn, amountOut, receiver, lastPos]
+    calldataload                // [amountIn, amountOut, receiver, calldataload(lastPos)]
+    ERC20_TRANSFER()            // [amountIn]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro SWAP_EXACT_OUT_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    0x24                        // [firstPos, 0x24]
+    calldataload                // [firstPos, amountOut]
+    calldatasize                // [firstPos, amountOut, calldatasize()]
+    0x84                        // [firstPos, amountOut, calldatasize(), 0x84]
+    gt                          // [firstPos, amountOut, gt(0x84, calldatasize())]
+    dup3                        // [firstPos, amountOut, gt(0x84, calldatasize()), firstPos]
+    _DECODE_PATH()              // [firstPos, amountOut, lastPos]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos, amountOut]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos]
+    dup4                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos]
+    dup7                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos]
+    0x64                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, 0x64]
+    CHECK_UNLOCKED()            // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, 0x64]
+    calldataload                // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, calldataload(0x64)]
+    _CHECK_DEADLINE_AND_PATH()  // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos]
+    _ROUTE_OUT()                // [firstPos, amountOut, lastPos, amountIn]
+    dup1                        // [firstPos, amountOut, lastPos, amountIn, amountIn]
+    swap4                       // [amountIn, amountOut, lastPos, amountIn, firstPos]
+    calldataload                // [amountIn, amountOut, lastPos, amountIn, calldataload(firstPos)]
+    caller                      // [amountIn, amountOut, lastPos, amountIn, calldataload(firstPos), caller()]
+    _DEBIT()                    // [amountIn, amountOut, lastPos]
+    calldataload                // [amountIn, amountOut, calldataload(lastPos)]
+    caller                      // [amountIn, amountOut, calldataload(lastPos), caller()]
+    _CREDIT()                   // [amountIn]
+    0x0                         // [amountIn, 0x0]
+    mstore                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro SWAP_EXACT_OUT_TO_INTERNAL() = takes(0) returns(0) {
+    // takes:                      []
+    0x4                         // [0x4]
+    calldataload                // [calldataload(0x4)]
+    0x24                        // [calldataload(0x4), 0x24]
+    add                         // [firstPos]
+    0x24                        // [firstPos, 0x24]
+    calldataload                // [firstPos, amountOut]
+    calldatasize                // [firstPos, amountOut, calldatasize()]
+    0x84                        // [firstPos, amountOut, calldatasize(), 0x84]
+    gt                          // [firstPos, amountOut, gt(0x84, calldatasize())]
+    dup3                        // [firstPos, amountOut, gt(0x84, calldatasize()), firstPos]
+    _DECODE_PATH()              // [firstPos, amountOut, lastPos]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos, amountOut]
+    dup3                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos]
+    dup4                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos]
+    dup7                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos]
+    0x64                        // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, 0x64]
+    LOCK()                      // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, 0x64]
+    calldataload                // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos, lastPos, firstPos, calldataload(0x64)]
+    _CHECK_DEADLINE_AND_PATH()  // [firstPos, amountOut, lastPos, firstPos, amountOut, lastPos]
+    _ROUTE_OUT()                // [firstPos, amountOut, lastPos, amountIn]
+    dup1                        // [firstPos, amountOut, lastPos, amountIn, amountIn]
+    swap4                       // [amountIn, amountOut, lastPos, amountIn, firstPos]
+    calldataload                // [amountIn, amountOut, lastPos, amountIn, calldataload(firstPos)]
+    _PULL_EXACT()               // [amountIn, amountOut, lastPos]
+    calldataload                // [amountIn, amountOut, calldataload(lastPos)]
+    caller                      // [amountIn, amountOut, calldataload(lastPos), caller()]
+    _CREDIT()                   // [amountIn]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro _HOPS_OUT_START() = takes(2) returns(5) {
+    // takes:                      [amountOut, pos]
+    swap1                       // [pos, amountOut]
+    dup1                        // [pos, amountOut, amountOut]
+    0x20                        // [pos, amountOut, amountOut, 0x20]
+    dup4                        // [pos, amountOut, amountOut, 0x20, pos]
+    sub                         // [pos, amountOut, amountOut, inPos]
+    swap3                       // [inPos, amountOut, amountOut, pos]
+    LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut]
+    dup4                        // [inPos, amountOut, amountOut, tokenOut, inPos]
+    LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut, tokenIn]
+    swap3                       // [inPos, tokenIn, amountOut, tokenOut, amountOut]
+    REQUIRE(0x42301c23)         // [inPos, tokenIn, amountOut, tokenOut]
+    dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+    // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+}
+
+#define macro _HOP_OUT_01() = takes(3) returns(1) {
+    // takes:                      [amountOut, tokenOut, tokenIn]
+    _POOL_ID()                  // [amountOut, id]
+    dup1                        // [amountOut, id, id]
+    sload                       // [amountOut, id, packed]
+    swap2                       // [packed, id, amountOut]
+    0x0                         // [packed, id, amountOut, 0x0]
+    0x0                         // [packed, id, amountOut, 0x0, 0x0]
+    [MASK112]                   // [packed, id, amountOut, 0x0, 0x0, MASK112]
+    dup6                        // [packed, id, amountOut, 0x0, 0x0, MASK112, packed]
+    and                         // [packed, id, amountOut, 0x0, 0x0, reserve0]
+    [MASK112]                   // [packed, id, amountOut, 0x0, 0x0, reserve0, MASK112]
+    dup7                        // [packed, id, amountOut, 0x0, 0x0, reserve0, MASK112, packed]
+    0x70                        // [packed, id, amountOut, 0x0, 0x0, reserve0, MASK112, packed, 0x70]
+    shr                         // [packed, id, amountOut, 0x0, 0x0, reserve0, MASK112, shr(0x70, packed)]
+    and                         // [packed, id, amountOut, 0x0, 0x0, reserve0, reserve1]
+    dup5                        // [packed, id, amountOut, 0x0, 0x0, reserve0, reserve1, amountOut]
+    dup2                        // [packed, id, amountOut, 0x0, 0x0, reserve0, reserve1, amountOut, reserve1]
+    sub                         // [packed, id, amountOut, 0x0, 0x0, reserve0, reserve1, sub(reserve1, amountOut)]
+    swap1                       // [packed, id, amountOut, 0x0, 0x0, reserve0, sub(reserve1, amountOut), reserve1]
+    dup3                        // [packed, id, amountOut, 0x0, 0x0, reserve0, sub(reserve1, amountOut), reserve1, reserve0]
+    dup7                        // [packed, id, amountOut, 0x0, 0x0, reserve0, sub(reserve1, amountOut), reserve1, reserve0, amountOut]
+    _QUOTE_IN()                 // [packed, id, amountOut, 0x0, 0x0, reserve0, sub(reserve1, amountOut), amountIn]
+    swap2                       // [packed, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), reserve0]
+    dup3                        // [packed, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), reserve0, amountIn]
+    add                         // [packed, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0)]
+    dup3                        // [packed, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), amountIn]
+    swap8                       // [amountIn, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), packed]
+    dup8                        // [amountIn, id, amountOut, 0x0, 0x0, amountIn, sub(reserve1, amountOut), add(amountIn, reserve0), packed, id]
+    _SWAP_UPDATE()              // [amountIn, id, amountOut, 0x0, 0x0, amountIn]
+    _EMIT_SWAP()                // [amountIn]
+    // returns:                    [amountIn]
+}
+
+#define macro _HOP_OUT_10() = takes(3) returns(1) {
+    // takes:                      [amountOut, tokenOut, tokenIn]
+    swap1                       // [amountOut, tokenIn, tokenOut]
+    _POOL_ID()                  // [amountOut, id]
+    0x0                         // [amountOut, id, 0x0]
+    dup2                        // [amountOut, id, 0x0, id]
+    sload                       // [amountOut, id, 0x0, packed]
+    swap3                       // [packed, id, 0x0, amountOut]
+    [MASK112]                   // [packed, id, 0x0, amountOut, MASK112]
+    dup5                        // [packed, id, 0x0, amountOut, MASK112, packed]
+    0x70                        // [packed, id, 0x0, amountOut, MASK112, packed, 0x70]
+    shr                         // [packed, id, 0x0, amountOut, MASK112, shr(0x70, packed)]
+    and                         // [packed, id, 0x0, amountOut, reserve1]
+    [MASK112]                   // [packed, id, 0x0, amountOut, reserve1, MASK112]
+    dup6                        // [packed, id, 0x0, amountOut, reserve1, MASK112, packed]
+    and                         // [packed, id, 0x0, amountOut, reserve1, reserve0]
+    dup1                        // [packed, id, 0x0, amountOut, reserve1, reserve0, reserve0]
+    dup3                        // [packed, id, 0x0, amountOut, reserve1, reserve0, reserve0, reserve1]
+    dup5                        // [packed, id, 0x0, amountOut, reserve1, reserve0, reserve0, reserve1, amountOut]
+    _QUOTE_IN()                 // [packed, id, 0x0, amountOut, reserve1, reserve0, amountIn]
+    swap2                       // [packed, id, 0x0, amountOut, amountIn, reserve0, reserve1]
+    dup3                        // [packed, id, 0x0, amountOut, amountIn, reserve0, reserve1, amountIn]
+    add                         // [packed, id, 0x0, amountOut, amountIn, reserve0, add(amountIn, reserve1)]
+    dup4                        // [packed, id, 0x0, amountOut, amountIn, reserve0, add(amountIn, reserve1), amountOut]
+    0x0                         // [packed, id, 0x0, amountOut, amountIn, reserve0, add(amountIn, reserve1), amountOut, 0x0]
+    swap3                       // [packed, id, 0x0, amountOut, amountIn, 0x0, add(amountIn, reserve1), amountOut, reserve0]
+    sub                         // [packed, id, 0x0, amountOut, amountIn, 0x0, add(amountIn, reserve1), sub(reserve0, amountOut)]
+    dup4                        // [packed, id, 0x0, amountOut, amountIn, 0x0, add(amountIn, reserve1), sub(reserve0, amountOut), amountIn]
+    swap8                       // [amountIn, id, 0x0, amountOut, amountIn, 0x0, add(amountIn, reserve1), sub(reserve0, amountOut), packed]
+    dup8                        // [amountIn, id, 0x0, amountOut, amountIn, 0x0, add(amountIn, reserve1), sub(reserve0, amountOut), packed, id]
+    _SWAP_UPDATE()              // [amountIn, id, 0x0, amountOut, amountIn, 0x0]
+    _EMIT_SWAP()                // [amountIn]
+    // returns:                    [amountIn]
+}
+
+#define macro _HOP_OUT_NEXT() = takes(3) returns(5) {
+    // takes:                      [pos, tokenOut, amountOut]
+    swap2                       // [amountOut, tokenOut, pos]
+    0x20                        // [amountOut, tokenOut, pos, 0x20]
+    swap1                       // [amountOut, tokenOut, 0x20, pos]
+    sub                         // [amountOut, tokenOut, inPos]
+    swap2                       // [inPos, tokenOut, amountOut]
+    dup3                        // [inPos, tokenOut, amountOut, inPos]
+    LOAD_ADDRESS()              // [inPos, tokenOut, amountOut, tokenIn]
+    swap2                       // [inPos, tokenIn, amountOut, tokenOut]
+    dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+    // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+}
+
+#define macro _PULL_EXACT() = takes(2) returns(0) {
+    // takes:                      [amount, token]
+    dup2                        // [amount, token, amount]
+    swap1                       // [amount, amount, token]
+    _PULL_UNCAPPED()            // [amount, _PULL_UNCAPPED<>(token, amount)]
+    eq                          // [eq(_PULL_UNCAPPED<>(token, amount), amount)]
+    REQUIRE(0x98fb561)          // []
+    // returns:                    []
+}
+
+#define macro _QUOTE_IN() = takes(3) returns(1) {
+    // takes:                      [reserveOut, reserveIn, amountOut]
+    dup1                        // [reserveOut, reserveIn, amountOut, amountOut]
+    dup4                        // [reserveOut, reserveIn, amountOut, amountOut, reserveOut]
+    sub                         // [reserveOut, reserveIn, amountOut, sub(reserveOut, amountOut)]
+    0x3e5                       // [reserveOut, reserveIn, amountOut, sub(reserveOut, amountOut), 0x3e5]
+    mul                         // [reserveOut, reserveIn, amountOut, mul(0x3e5, sub(reserveOut, amountOut))]
+    swap3                       // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, reserveOut]
+    dup2                        // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, reserveOut, amountOut]
+    lt                          // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut)]
+    dup3                        // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut), reserveIn]
+    mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, mul(reserveIn, lt(amountOut, reserveOut))]
+    REQUIRE(0xbb55fd27)         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut]
+    mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn)]
+    0x3e8                       // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn), 0x3e8]
+    mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(0x3e8, mul(amountOut, reserveIn))]
+    div                         // [div(mul(0x3e8, mul(amountOut, reserveIn)), mul(0x3e5, sub(reserveOut, amountOut)))]
+    0x1                         // [div(mul(0x3e8, mul(amountOut, reserveIn)), mul(0x3e5, sub(reserveOut, amountOut))), 0x1]
+    add                         // [amountIn]
+    // returns:                    [amountIn]
+}
+
+#define macro _ROUTE_OUT() = takes(3) returns(1) {
+    // takes:                      [firstPos, amountOut, lastPos]
+    HOPS_OUT()                  // [amountIn]
+    dup1                        // [amountIn, amountIn]
+    0x44                        // [amountIn, amountIn, 0x44]
+    calldataload                // [amountIn, amountIn, calldataload(0x44)]
+    lt                          // [amountIn, lt(calldataload(0x44), amountIn)]
+    iszero                      // [amountIn, iszero(lt(calldataload(0x44), amountIn))]
+    REQUIRE(0xe1b0da4f)         // [amountIn]
+    // returns:                    [amountIn]
 }
 // balls-insert-end
 

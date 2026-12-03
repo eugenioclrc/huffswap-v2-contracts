@@ -9,11 +9,12 @@
 //   APPROVE       approve(address spender, uint256 id, uint256 amount) returns (bool)
 //   SET_OPERATOR  setOperator(address spender, bool approved) returns (bool)
 // Internal helpers:
-//   _SELF_BALANCE = _selfBalance, _PULL = _pull (with _TRANSFER_FROM_CALLER as solady's safeTransferFrom),
-//   _CREDIT = _credit, _DEBIT = _debit, _CHECK_RECEIVER = _checkReceiver, _EMIT_TRANSFER = emit Transfer.
+//   _SELF_BALANCE = _selfBalance, _PULL_UNCAPPED = _pullUncapped (with _TRANSFER_FROM_CALLER as solady's
+//   safeTransferFrom), _PULL = _pull, _CREDIT = _credit, _DEBIT = _debit, _CHECK_RECEIVER = _checkReceiver,
+//   _EMIT_TRANSFER = emit Transfer.
 //   Shared (declared as externs elsewhere): _PULL, _CREDIT and _DEBIT with Liquidity.balls and Swap.balls;
-//   _EMIT_TRANSFER with Liquidity.balls only. _SELF_BALANCE, _TRANSFER_FROM_CALLER and _CHECK_RECEIVER are
-//   used only in this file.
+//   _PULL_UNCAPPED, _CREDIT and _DEBIT with SwapOut.balls; _EMIT_TRANSFER with Liquidity.balls only.
+//   _SELF_BALANCE, _TRANSFER_FROM_CALLER and _CHECK_RECEIVER are used only in this file.
 //
 // A token's id is the token address itself (the reference's _tokenId is uint256(uint160(token))): every
 // address reaching this file is clean (invariant 1 in template.huff), so the raw calldata word is that id.
@@ -73,7 +74,8 @@ fn _SELF_BALANCE(token) -> (amount) {
 /// is zero in both writes, so any order leaves the same memory. Unlike solady it does not restore
 /// 0x40 / 0x60 afterwards: Huff has no free memory pointer or zero slot to keep.
 /// Like this solady version it has no extcodesize test (a call to an address without code succeeds with no
-/// returndata): a token with no code was already rejected by the _SELF_BALANCE call before it in _PULL.
+/// returndata): a token with no code was already rejected by the _SELF_BALANCE call before it in
+/// _PULL_UNCAPPED.
 fn _TRANSFER_FROM_CALLER(token, amount) {
     mstore(0x60, amount)
     mstore(0x40, address())
@@ -84,24 +86,30 @@ fn _TRANSFER_FROM_CALLER(token, amount) {
     REQUIRE<0x7939f424>(and(ok, or(eq(mload(0x00), 0x01), iszero(returndatasize()))))
 }
 
-/// _pull: takes amount of token from msg.sender and returns what the vault actually received, capped at
-/// amount. Measuring the balance before and after makes fee-on-transfer tokens work: only what arrived is
-/// credited. Anything above amount came from a third party during the call and belongs to nobody, so it stays
-/// in the vault uncredited.
+/// _pullUncapped: takes amount of token from msg.sender and returns the vault's balance delta, all of it, even
+/// above amount. Measuring the balance before and after makes fee-on-transfer tokens work: only what arrived
+/// counts.
 /// Reverts: BalanceReadFailed() / TransferFromFailed() from the helpers above; Panic(0x11) when the balance
 /// went down (the reference computes after - before with checked arithmetic); InsufficientInputAmount() =
 /// 0x098fb561 when nothing arrived.
-/// Scratch: 0x00..0x7f. Callers: DEPOSIT, Liquidity.balls (_PULL_PAIRED), Swap.balls.
-fn _PULL(token, amount) -> (received) {
+/// Scratch: 0x00..0x7f. Callers: _PULL, and SwapOut.balls (_PULL_EXACT).
+fn _PULL_UNCAPPED(token, amount) -> (received) {
     before = _SELF_BALANCE(token)
     _TRANSFER_FROM_CALLER(token, amount)
     afterPull = _SELF_BALANCE(token)
     // the reference subtracts with checked arithmetic
     PANIC_IF<0x11>(lt(afterPull, before))
-    delta = sub(afterPull, before)
+    received = sub(afterPull, before)
     // InsufficientInputAmount() = 0x098fb561
-    REQUIRE<0x098fb561>(delta)
-    received = MIN(delta, amount)
+    REQUIRE<0x098fb561>(received)
+}
+
+/// _pull: _PULL_UNCAPPED capped at amount. Anything above amount came from a third party during the call and
+/// belongs to nobody, so it stays in the vault uncredited.
+/// Reverts: those of _PULL_UNCAPPED. Scratch: 0x00..0x7f. Callers: DEPOSIT, Liquidity.balls (_PULL_PAIRED),
+/// Swap.balls.
+fn _PULL(token, amount) -> (received) {
+    received = MIN(_PULL_UNCAPPED(token, amount), amount)
 }
 
 // ---------------------------------------------------------------------------------------------------------

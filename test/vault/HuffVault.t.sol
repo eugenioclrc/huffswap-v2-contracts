@@ -24,6 +24,19 @@ abstract contract VaultEquivalence is Test {
     function _same(address from, bytes memory data) internal returns (bytes memory ret) {
         (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _call(sol, from, data);
         (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _call(huff, from, data);
+        _assertSame(okS, retS, logsS, okH, retH, logsH);
+        return retS;
+    }
+
+    /// The comparison of _same, for tests that call each vault themselves (to reset a token between the calls).
+    function _assertSame(
+        bool okS,
+        bytes memory retS,
+        Vm.Log[] memory logsS,
+        bool okH,
+        bytes memory retH,
+        Vm.Log[] memory logsH
+    ) internal view {
         assertEq(okH, okS, "success differs");
         assertEq(retH, retS, "return or revert data differs");
         assertEq(logsH.length, logsS.length, "log count differs");
@@ -33,11 +46,10 @@ abstract contract VaultEquivalence is Test {
             assertEq(logsH[i].topics, logsS[i].topics, "log topics differ");
             assertEq(logsH[i].data, logsS[i].data, "log data differs");
         }
-        return retS;
     }
 
     function _call(HuffSwapVault v, address from, bytes memory data)
-        private
+        internal
         returns (bool ok, bytes memory ret, Vm.Log[] memory logs)
     {
         vm.recordLogs();

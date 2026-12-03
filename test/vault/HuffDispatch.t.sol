@@ -11,8 +11,9 @@ contract HuffDispatchTest is VaultEquivalence {
     address a = makeAddr("a");
     address b = makeAddr("b");
 
-    /// forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault methodIdentifiers
-    function _signatures() internal pure returns (string[23] memory s) {
+    /// forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault methodIdentifiers, but depositETH() and WETH(),
+    /// which the port does not have yet
+    function _signatures() internal pure returns (string[27] memory s) {
         s[0] = "MINIMUM_LIQUIDITY()";
         s[1] = "addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)";
         s[2] = "addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)";
@@ -29,13 +30,17 @@ contract HuffDispatchTest is VaultEquivalence {
         s[13] = "setOperator(address,bool)";
         s[14] = "supportsInterface(bytes4)";
         s[15] = "swapExactIn(address[],uint256,uint256,address,uint256)";
-        s[16] = "swapFromInternal(address[],uint256,uint256,address,uint256)";
-        s[17] = "swapInternal(address[],uint256,uint256,uint256)";
-        s[18] = "swapToInternal(address[],uint256,uint256,uint256)";
-        s[19] = "totalSupply(uint256)";
-        s[20] = "transfer(address,uint256,uint256)";
-        s[21] = "transferFrom(address,address,uint256,uint256)";
-        s[22] = "withdraw(address,uint256)";
+        s[16] = "swapExactOut(address[],uint256,uint256,address,uint256)";
+        s[17] = "swapExactOutFromInternal(address[],uint256,uint256,address,uint256)";
+        s[18] = "swapExactOutInternal(address[],uint256,uint256,uint256)";
+        s[19] = "swapExactOutToInternal(address[],uint256,uint256,uint256)";
+        s[20] = "swapFromInternal(address[],uint256,uint256,address,uint256)";
+        s[21] = "swapInternal(address[],uint256,uint256,uint256)";
+        s[22] = "swapToInternal(address[],uint256,uint256,uint256)";
+        s[23] = "totalSupply(uint256)";
+        s[24] = "transfer(address,uint256,uint256)";
+        s[25] = "transferFrom(address,address,uint256,uint256)";
+        s[26] = "withdraw(address,uint256)";
     }
 
     function setUp() public {
@@ -44,7 +49,7 @@ contract HuffDispatchTest is VaultEquivalence {
 
     /// Zero arguments reach the body of every function and give what the reference gives.
     function test_everySelectorReachesItsBody() public {
-        string[23] memory s = _signatures();
+        string[27] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             bytes4 sel = bytes4(keccak256(bytes(s[i])));
             _same(alice, bytes.concat(sel, new bytes(0xa0)));
@@ -53,12 +58,14 @@ contract HuffDispatchTest is VaultEquivalence {
         }
     }
 
-    /// A selector outside the 23 reverts with empty data on both, wherever it lands in the hash table.
+    /// A selector outside the 27 reverts with empty data on both, wherever it lands in the hash table.
     function testFuzz_unknownSelectorRevertsEmpty(bytes4 sel, bytes memory args) public {
-        string[23] memory s = _signatures();
+        string[27] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             vm.assume(sel != bytes4(keccak256(bytes(s[i]))));
         }
+        // the reference has these two, the port not yet
+        vm.assume(sel != bytes4(keccak256("depositETH()")) && sel != bytes4(keccak256("WETH()")));
         bytes memory ret = _same(alice, bytes.concat(sel, args));
         assertEq(ret.length, 0);
         (bool ok, bytes memory data) = address(huff).call(bytes.concat(sel, args));
@@ -82,7 +89,7 @@ contract HuffDispatchTest is VaultEquivalence {
         address[] memory path = new address[](2);
         path[0] = a;
         path[1] = b;
-        c = new bytes[](23);
+        c = new bytes[](27);
         c[0] = abi.encodeCall(IVault.deposit, (a, 1));
         c[1] = abi.encodeCall(IVault.withdraw, (a, 1));
         c[2] = abi.encodeCall(IVault.transfer, (b, 1, 1));
@@ -105,7 +112,12 @@ contract HuffDispatchTest is VaultEquivalence {
         c[19] = abi.encodeCall(IVault.swapExactIn, (path, 1, 0, b, block.timestamp));
         c[20] = abi.encodeCall(IVault.swapToInternal, (path, 1, 0, block.timestamp));
         c[21] = abi.encodeCall(IVault.swapFromInternal, (path, 1, 0, b, block.timestamp));
-        c[22] = abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
+        c[22] = abi.encodeCall(IVault.swapExactOut, (path, 1, type(uint256).max, b, block.timestamp));
+        c[23] = abi.encodeCall(IVault.swapExactOutInternal, (path, 1, type(uint256).max, block.timestamp));
+        c[24] = abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, type(uint256).max, block.timestamp));
+        c[25] = abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, type(uint256).max, b, block.timestamp));
+        // the last one has no arguments: test_oneByteShortRevertsEmptyOnEveryFunction skips it
+        c[26] = abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
     }
 
     function _dropLastByte(bytes memory d) internal pure returns (bytes memory out) {

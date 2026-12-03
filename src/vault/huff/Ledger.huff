@@ -287,21 +287,28 @@
 
 #define macro _PULL() = takes(2) returns(1) {
     // takes:                      [amount, token]
+    dup2                        // [amount, token, amount]
+    swap1                       // [amount, amount, token]
+    _PULL_UNCAPPED()            // [amount, _PULL_UNCAPPED<>(token, amount)]
+    MIN()                       // [received]
+    // returns:                    [received]
+}
+
+#define macro _PULL_UNCAPPED() = takes(2) returns(1) {
+    // takes:                      [amount, token]
     dup1                        // [amount, token, token]
     _SELF_BALANCE()             // [amount, token, before]
-    swap1                       // [amount, before, token]
-    dup3                        // [amount, before, token, amount]
-    dup2                        // [amount, before, token, amount, token]
-    _TRANSFER_FROM_CALLER()     // [amount, before, token]
-    _SELF_BALANCE()             // [amount, before, afterPull]
-    dup1                        // [amount, before, afterPull, afterPull]
-    dup3                        // [amount, before, afterPull, afterPull, before]
-    gt                          // [amount, before, afterPull, gt(before, afterPull)]
-    PANIC_IF(0x11)              // [amount, before, afterPull]
-    sub                         // [amount, delta]
-    dup1                        // [amount, delta, delta]
-    REQUIRE(0x98fb561)          // [amount, delta]
-    MIN()                       // [received]
+    swap2                       // [before, token, amount]
+    dup2                        // [before, token, amount, token]
+    _TRANSFER_FROM_CALLER()     // [before, token]
+    _SELF_BALANCE()             // [before, afterPull]
+    dup1                        // [before, afterPull, afterPull]
+    dup3                        // [before, afterPull, afterPull, before]
+    gt                          // [before, afterPull, gt(before, afterPull)]
+    PANIC_IF(0x11)              // [before, afterPull]
+    sub                         // [received]
+    dup1                        // [received, received]
+    REQUIRE(0x98fb561)          // [received]
     // returns:                    [received]
 }
 

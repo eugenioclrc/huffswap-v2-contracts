@@ -1,0 +1,263 @@
+// SwapOut.balls: the vault's four multi-hop exact-output swaps and the single-pool hop they repeat, run from the
+// last pool of the path to the first.
+//
+// Reference: src/vault/HuffSwapVault.sol (and _pullUncapped in src/vault/VaultLedger.sol). Each fn below mirrors
+// one piece of it:
+//   SWAP_EXACT_OUT_INTERNAL       swapExactOutInternal       internal balance -> internal balance
+//   SWAP_EXACT_OUT_TO_INTERNAL    swapExactOutToInternal     wallet (pull)    -> internal balance
+//   SWAP_EXACT_OUT                swapExactOut               wallet (pull)    -> `to` (transfer)
+//   SWAP_EXACT_OUT_FROM_INTERNAL  swapExactOutFromInternal   internal balance -> `to` (transfer)
+//   _ROUTE_OUT: HOPS_OUT (template.huff), then the amountInMax check     _routeOut
+//   _HOP_OUT_01 / _HOP_OUT_10, with _POOL_ID and _QUOTE_IN               _swapOut, one fn per direction
+//   _PULL_EXACT, on _PULL_UNCAPPED (Ledger.balls)                        _pullExact on _pullUncapped
+// The rest is Swap.balls': the argument checks (_DECODE_PATH, _CHECK_DEADLINE_AND_PATH, _CHECK_TO), the pool
+// update and the Swap event (_SWAP_UPDATE, _EMIT_SWAP: _swapOut ends like _swap) and the locked tail (_FINISH).
+//
+// Relies on: template.huff (HOPS_OUT and its branch, LOAD_ADDRESS, CHECK_UNLOCKED, MASK112), Swap.balls (the fns
+// above), Ledger.balls (_PULL_UNCAPPED, _CREDIT, _DEBIT) and src/libraries (REQUIRE, LOCK, ERC20_TRANSFER).
+//
+// How the hop loop plugs in. BALLS has no loops, so the loop over the path is the hand-written macro HOPS_OUT in
+// template.huff, called by _ROUTE_OUT. It walks the path backwards and calls back into this file by name:
+//   HOPS_OUT(lastPos, amountOut, firstPos) -> amountIn
+//     _HOPS_OUT_START        once: reads path[n - 1] and path[n - 2], checks amountOut
+//     loop:
+//       HOPS_OUT computes zeroForOne = tokenIn < tokenOut, and HOP_OUT_BY_DIRECTION (template.huff) branches on
+//       it to _HOP_OUT_01 or _HOP_OUT_10:
+//         _HOP_OUT_01 / _HOP_OUT_10  one hop: poolId, quote, _SWAP_UPDATE (-> SWAP_TWAP_IF -> _SWAP_TWAP,
+//                                    _STORE_POOL), _EMIT_SWAP
+//       exit when the position of tokenIn has reached firstPos
+//       _HOP_OUT_NEXT        the input becomes the output of the hop before, path[i - 2] is read and checked
+// The names and stack shapes of _HOPS_OUT_START, _HOP_OUT_NEXT, _HOP_OUT_01 and _HOP_OUT_10 are part of that
+// contract: renaming one or changing its arguments or results breaks template.huff. With the stack convention of
+// template.huff, HOPS_OUT "takes: [first, amount, last]" is the call HOPS_OUT(last, amount, first).
+//
+// Calldata (selector at 0x00, then the ABI head):
+//   0x04 offset of path, relative to 0x04     0x24 amountOut     0x44 amountInMax
+//   0x64 deadline (4-argument functions) or to (5-argument functions)     0x84 deadline (5-argument functions)
+//   firstPos and lastPos are the calldata positions of path[0] and of the last element, as in Swap.balls.
+//
+// Memory: as in Swap.balls, scratch only: the poolId preimage (0x00..0x3f), the Sync data (0x00..0x3f), the
+// Swap data (0x00..0x7f), the balance slot preimage of _DEBIT / _CREDIT (0x00..0x3f), the token calls of
+// _PULL_UNCAPPED (0x00..0x7f) and ERC20_TRANSFER (0x00..0x53), and the return word (0x00..0x1f).
+//
+// Storage (layout in template.huff): the pool word and the oracle slots of every pool on the path, the caller's
+// balance of path[0] or of the last token (through _DEBIT / _CREDIT), and the transient lock LOCKED_SLOT.
+//
+// Revert order. The revert data must match the reference byte for byte, so the checks run in the reference's
+// order and the first failing one wins:
+//   1. the ABI decoder, empty revert: short calldata, a `to` with dirty upper bits, a path offset or length
+//      above 2^64 - 1, path elements past the end of calldata (_DECODE_PATH); a call with value is rejected
+//      before, by the dispatcher in src/Vault.huff, also with empty data
+//   2. Reentrancy() = 0xab143c06, the nonReentrant modifier
+//   3. Expired() = 0x203d82d8, then InvalidPath() = 0x20db8267
+//   4. InvalidReceiver() = 0x1e4ec46b (swapExactOut, swapExactOutFromInternal)
+//   5. per hop, from the last pool to the first (hop i is the pool of path[i - 1] and path[i]): one of its two
+//      elements with dirty upper bits (empty); on the last pool, InsufficientOutputAmount() = 0x42301c23 for
+//      amountOut 0 (every other pool is asked for the input of the hop after it, 1 or more); then
+//      InsufficientLiquidity() = 0xbb55fd27 when reserveIn is 0 or amountOut >= reserveOut, and Overflow() =
+//      0x35278d12 when the new input reserve passes type(uint112).max
+//   6. ExcessiveInputAmount() = 0xe1b0da4f when amountIn is above amountInMax
+//   7. the input side, after the pools are written (only then is the amount known): _DEBIT's
+//      InsufficientBalance() = 0xf4d678b8, or _PULL_EXACT's BalanceReadFailed() = 0x90156b69,
+//      TransferFromFailed() = 0x7939f424, Panic(0x11) when the balance went down, InsufficientInputAmount() =
+//      0x098fb561 when nothing arrived, and InsufficientInputAmount() again when what arrived is not amountIn
+//   8. the output side: _CREDIT's Panic(0x11), or ERC20_TRANSFER's TransferFailed() = 0x90b8ec18
+//
+// Late payment. The pull and the output transfer run with the lock held (LOCK), so a token hook that calls a
+// locked function reverts Reentrancy(); the four ledger-only functions have no lock and run. So no balance or pool
+// value read before a token call is used after it: _DEBIT and _CREDIT read their slot afresh, and what crosses
+// the calls is amountIn, amountOut, the two token addresses and the receiver.
+//
+// Dirty bits (invariant 1 in template.huff). Every path element is read with LOAD_ADDRESS (empty revert, like
+// Solidity's decoder on access) by the first hop that uses it, before it can reach a hash: path[n - 1] and
+// path[n - 2] by the last pool's hop, path[i - 2] by the hop of the pool before. path[0] and the last element
+// are clean by the time the payment and the output read them again.
+
+// Externs: hand-written macros and fns of other files (stack and effects as explained in template.huff).
+extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)                     // src/libraries/Errors.huff
+extern LOCK() stack(0, 0) writes(CONTROL_FLOW, STORAGE)                  // src/libraries/ReentrancyGuard.huff
+extern CHECK_UNLOCKED() stack(0, 0) writes(CONTROL_FLOW, STORAGE)        // template.huff
+extern LOAD_ADDRESS() stack(1, 1) writes(CONTROL_FLOW)                   // template.huff
+extern HOPS_OUT() stack(3, 1) writes(CONTROL_FLOW, STORAGE, MEMORY, RECEIPT_LOGS) // template.huff
+extern ERC20_TRANSFER() stack(3, 0) writes(CONTROL_FLOW, MEMORY)         // src/libraries/SafeERC20.huff
+extern _PULL_UNCAPPED() stack(2, 1) writes(CONTROL_FLOW, STORAGE, MEMORY) // Ledger.balls
+extern _CREDIT() stack(3, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)       // Ledger.balls
+extern _DEBIT() stack(3, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)        // Ledger.balls
+extern _DECODE_PATH() stack(2, 1) writes(CONTROL_FLOW)                   // Swap.balls
+extern _CHECK_DEADLINE_AND_PATH() stack(3, 0) writes(CONTROL_FLOW)       // Swap.balls
+extern _CHECK_TO() stack(1, 0) writes(CONTROL_FLOW)                      // Swap.balls
+extern _POOL_ID() stack(2, 1) writes(MEMORY)                             // Swap.balls
+extern _SWAP_UPDATE() stack(4, 0) writes(CONTROL_FLOW, STORAGE, MEMORY, RECEIPT_LOGS) // Swap.balls
+extern _EMIT_SWAP() stack(5, 0) writes(MEMORY, RECEIPT_LOGS)             // Swap.balls
+extern _FINISH() stack(1, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)       // Swap.balls
+
+// Constants (template.huff).
+const MASK112
+
+// ---------------------------------------------------------------------------------------------------------
+// One hop (_swapOut in the reference)
+// ---------------------------------------------------------------------------------------------------------
+
+/// V2 getAmountIn: amountIn = reserveIn * amountOut * 1000 / ((reserveOut - amountOut) * 997) + 1.
+/// InsufficientLiquidity() = 0xbb55fd27 when reserveIn is 0 or amountOut >= reserveOut, as one product: lt is 0
+/// or 1 and reserveIn is below 2^112, so the product cannot wrap and is nonzero exactly when both hold.
+/// Unchecked arithmetic: past the check, reserveIn < 2^112 and amountOut < reserveOut < 2^112, so the numerator
+/// is below 2^234, the denominator is in [997, 2^122) and the + 1 cannot wrap: the reference's checked ops cannot
+/// fire either. The quotient can pass 2^112: _SWAP_UPDATE's Overflow() check catches it, and reserveIn + amountIn
+/// stays below 2^235 (invariant 5). amountOut is 1 or more (_HOPS_OUT_START, and the + 1 of the hop after), so
+/// reserveOut is at least 2: the pool had both reserves, as _SWAP_TWAP needs.
+fn _QUOTE_IN(amountOut, reserveIn, reserveOut) -> (amountIn) {
+    REQUIRE<0xbb55fd27>(mul(reserveIn, lt(amountOut, reserveOut)))
+    amountIn = add(div(mul(mul(reserveIn, amountOut), 0x3e8), mul(sub(reserveOut, amountOut), 0x3e5)), 0x01)
+}
+
+/// A hop with tokenIn < tokenOut (zeroForOne): the pool is (tokenIn, tokenOut) and reserve0 is the input side.
+/// Reads the pool word at slot poolId; writes it, the oracles and the logs through _SWAP_UPDATE and _EMIT_SWAP,
+/// in the reference's order (Sync, then Swap). Reverts come from _QUOTE_IN and _SWAP_UPDATE. Called by
+/// HOP_OUT_BY_DIRECTION (template.huff). Returns the input the pool takes for amountOut.
+fn _HOP_OUT_01(tokenIn, tokenOut, amountOut) -> (amountIn) {
+    id = _POOL_ID(tokenIn, tokenOut)
+    packed = sload(id)
+    reserve0 = and(packed, MASK112)
+    reserve1 = and(shr(0x70, packed), MASK112)
+    amountIn = _QUOTE_IN(amountOut, reserve0, reserve1)
+    _SWAP_UPDATE(id, packed, add(reserve0, amountIn), sub(reserve1, amountOut))
+    _EMIT_SWAP(amountIn, 0x00, 0x00, amountOut, id)
+}
+
+/// A hop with tokenIn >= tokenOut: the pool is (tokenOut, tokenIn) and reserve1 is the input side. Equal tokens
+/// land here too, on the pool (token, token), which no liquidity function can create, so it reverts
+/// InsufficientLiquidity() like the reference. Same storage and reverts as _HOP_OUT_01.
+fn _HOP_OUT_10(tokenIn, tokenOut, amountOut) -> (amountIn) {
+    id = _POOL_ID(tokenOut, tokenIn)
+    packed = sload(id)
+    reserve0 = and(packed, MASK112)
+    reserve1 = and(shr(0x70, packed), MASK112)
+    amountIn = _QUOTE_IN(amountOut, reserve1, reserve0)
+    _SWAP_UPDATE(id, packed, sub(reserve0, amountOut), add(reserve1, amountIn))
+    _EMIT_SWAP(0x00, amountIn, amountOut, 0x00, id)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Callbacks of the HOPS_OUT loop (template.huff)
+// ---------------------------------------------------------------------------------------------------------
+
+/// Before the last pool's hop, the first to run: reads path[n - 1] (tokenOut) and path[n - 2] (tokenIn) with
+/// their dirty-upper-bits checks, then InsufficientOutputAmount() = 0x42301c23 for amountOut 0, the reference's
+/// order (the elements are decoded at the call of _swapOut, the amount checked in its body). Later hops skip the
+/// amount check: their amountOut is the input of the hop after them, 1 or more.
+/// pos: the position of the last element. tokenIn comes out twice: one copy for the hop, one kept as the next
+/// tokenOut. inPos is the position of tokenIn, which HOPS_OUT compares with firstPos.
+fn _HOPS_OUT_START(pos, amountOut) -> (tokenIn, tokenOut, amountOut, tokenIn, inPos) {
+    tokenOut = LOAD_ADDRESS(pos)
+    inPos = sub(pos, 0x20)
+    tokenIn = LOAD_ADDRESS(inPos)
+    REQUIRE<0x42301c23>(amountOut)
+}
+
+/// Between hops: the input of the hop that just ran becomes the output of the next one (amountOut and tokenOut
+/// pass through: they are that hop's amountIn and tokenIn), and path[i - 2] is read with its dirty-upper-bits
+/// check (LOAD_ADDRESS), then returned twice as above.
+fn _HOP_OUT_NEXT(amountOut, tokenOut, pos) -> (tokenIn, tokenOut, amountOut, tokenIn, inPos) {
+    inPos = sub(pos, 0x20)
+    tokenIn = LOAD_ADDRESS(inPos)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Entry points (dispatched from src/Vault.huff) and the steps they share
+// ---------------------------------------------------------------------------------------------------------
+
+/// The reference's _routeOut: runs the hops from the last pool to the first (HOPS_OUT, template.huff) for
+/// amountOut and returns the first pool's input; ExcessiveInputAmount() = 0xe1b0da4f when it is above
+/// amountInMax (calldata 0x44). Its arguments come in HOPS_OUT's order, which spares a swap.
+fn _ROUTE_OUT(lastPos, amountOut, firstPos) -> (amountIn) {
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
+    REQUIRE<0xe1b0da4f>(iszero(gt(amountIn, calldataload(0x44))))
+}
+
+/// The reference's _pullExact: the vault must receive exactly amount of token from msg.sender. Less (a
+/// fee-on-transfer token) or more (an over-delivering one) reverts InsufficientInputAmount() = 0x098fb561, after
+/// _PULL_UNCAPPED's own reverts, so nothing is left stuck in the vault. Scratch: 0x00..0x7f.
+fn _PULL_EXACT(token, amount) -> () {
+    REQUIRE<0x098fb561>(eq(_PULL_UNCAPPED(token, amount), amount))
+}
+
+/// swapExactOutInternal(address[] path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
+/// returns (uint256 amountIn), selector 0x76b8db67.
+/// Swaps along the path for amountOut of the last token, debits the input of path[0] from the caller's internal
+/// balance and credits amountOut to it.
+/// Reverts: steps 1-3 and 5-8 of the header's revert order (no receiver to check).
+fn SWAP_EXACT_OUT_INTERNAL() -> () {
+    firstPos = add(calldataload(0x04), 0x24)
+    lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    // no external call: the lock is checked but never held (see CHECK_UNLOCKED), so there is nothing to clear
+    CHECK_UNLOCKED()
+    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    amountOut = calldataload(0x24)
+    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    // the hops checked every element
+    _DEBIT(caller(), calldataload(firstPos), amountIn)
+    _CREDIT(caller(), calldataload(lastPos), amountOut)
+    mstore(0x00, amountIn)
+    return(0x00, 0x20)
+}
+
+/// swapExactOutToInternal(address[] path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
+/// returns (uint256 amountIn), selector 0x13080d54.
+/// Swaps along the path for amountOut of the last token, pulls exactly the input of path[0] from the caller's
+/// wallet and credits amountOut to the caller's internal balance.
+/// Reverts: steps 1-3 and 5-8 of the header's revert order (no receiver to check).
+fn SWAP_EXACT_OUT_TO_INTERNAL() -> () {
+    firstPos = add(calldataload(0x04), 0x24)
+    lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    LOCK()
+    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    amountOut = calldataload(0x24)
+    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    // the hops checked every element
+    _PULL_EXACT(calldataload(firstPos), amountIn)
+    _CREDIT(caller(), calldataload(lastPos), amountOut)
+    _FINISH(amountIn)
+}
+
+/// swapExactOut(address[] path, uint256 amountOut, uint256 amountInMax, address to, uint256 deadline)
+/// returns (uint256 amountIn), selector 0x938247e8.
+/// Swaps along the path for amountOut of the last token, pulls exactly the input of path[0] from the caller's
+/// wallet and transfers amountOut to `to`.
+/// Reverts: every step of the header's revert order.
+fn SWAP_EXACT_OUT() -> () {
+    firstPos = add(calldataload(0x04), 0x24)
+    receiver = calldataload(0x64)
+    // a receiver with dirty upper bits fails the decoder too
+    lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    LOCK()
+    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_TO(receiver)
+    amountOut = calldataload(0x24)
+    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    // the hops checked every element
+    _PULL_EXACT(calldataload(firstPos), amountIn)
+    ERC20_TRANSFER(calldataload(lastPos), receiver, amountOut)
+    _FINISH(amountIn)
+}
+
+/// swapExactOutFromInternal(address[] path, uint256 amountOut, uint256 amountInMax, address to, uint256 deadline)
+/// returns (uint256 amountIn), selector 0x6a4aa1d3.
+/// Swaps along the path for amountOut of the last token, debits the input of path[0] from the caller's internal
+/// balance and transfers amountOut to `to`.
+/// Reverts: every step of the header's revert order.
+fn SWAP_EXACT_OUT_FROM_INTERNAL() -> () {
+    firstPos = add(calldataload(0x04), 0x24)
+    receiver = calldataload(0x64)
+    // a receiver with dirty upper bits fails the decoder too
+    lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    LOCK()
+    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_TO(receiver)
+    amountOut = calldataload(0x24)
+    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    // the hops checked every element
+    _DEBIT(caller(), calldataload(firstPos), amountIn)
+    ERC20_TRANSFER(calldataload(lastPos), receiver, amountOut)
+    _FINISH(amountIn)
+}

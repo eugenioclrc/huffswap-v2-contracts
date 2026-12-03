@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates every Huff file of the vault from its BALLS source, assembles src/vault/huff/main.huff, compiles
-# src/Vault.huff and checks the dispatcher's selector hash.
+# src/Vault.huff and checks the dispatcher's selector hash and jump table.
 # Needs BALLS 0.0.4, the version the committed .huff files were built with: it stops before writing anything
 # with any other version (or none).
 # BALLS only reruns for a .balls whose content, flags or BALLS version changed, or whose
@@ -46,18 +46,29 @@ assemble() {
 for f in SafeERC20 SafeMath; do balls_cached src/libraries "$f"; done
 
 # vault: Huff port of src/vault/*.sol (the reference)
-VAULT=(Slots Ledger Liquidity Swap Views)
+VAULT=(Slots Ledger Liquidity Swap SwapOut Views)
 for f in "${VAULT[@]}"; do balls_cached src/vault/huff "$f"; done
 assemble src/vault/huff "${VAULT[@]}"
 $HNC -b src/Vault.huff >/dev/null
 
-# the vault dispatcher: swapInternal is checked before the table, the rest hash to ((sig * 3571) >> 29) & 31
+# the vault dispatcher: swapInternal is checked before the table, the rest hash to ((sig * 337) >> 25) & 63.
+# Each of them needs word <bucket> of VAULT_DISPATCH to be jt_<bucket>, and its selector re-check to appear once,
+# right under the line "jt_<bucket>:". Every other word must be not_found.
+read -r -a table <<<"$(awk '$1 == "#define" && $3 == "VAULT_DISPATCH" {on = 1; next} on && $1 == "}" {exit} on' src/Vault.huff | tr '\n' ' ')"
+if [[ ${#table[@]} != 64 ]]; then echo "vault dispatcher: VAULT_DISPATCH has ${#table[@]} entries, not 64" >&2; exit 1; fi
 seen=" "
 while read -r sig; do
   [[ $sig == swapInternal\(* ]] && continue
   sel=$(cast sig "$sig")
-  bucket=$(( ((sel * 3571) >> 29) & 31 ))
+  bucket=$(( ((sel * 337) >> 25) & 63 ))
+  entry="$sel sub callvalue or not_found jumpi"
+  # how many lines hold the entry, and the first word of the line above it
+  above=$(awk -v e="$entry" 'index($0, e) {n++; l = p} {p = $1} END {print n + 0, l}' src/Vault.huff)
   if [[ $seen == *" $bucket "* ]]; then echo "vault dispatcher: $sig collides in bucket $bucket, pick a new hash in src/Vault.huff" >&2; exit 1; fi
-  if ! grep -q "$sel sub callvalue or not_found jumpi" src/Vault.huff; then echo "vault dispatcher: $sig ($sel) has no jumptable entry in src/Vault.huff" >&2; exit 1; fi
+  if [[ $above != "1 jt_$bucket:" ]]; then echo "vault dispatcher: $sig ($sel) needs one \"$entry\" in src/Vault.huff, right under jt_$bucket:" >&2; exit 1; fi
+  if [[ ${table[$bucket]} != "jt_$bucket" ]]; then echo "vault dispatcher: bucket $bucket of VAULT_DISPATCH is ${table[$bucket]}, $sig needs jt_$bucket" >&2; exit 1; fi
   seen+="$bucket "
 done < <(sed -n 's/^#define function \([^ ]*\) .*/\1/p' src/Vault.huff)
+for i in "${!table[@]}"; do
+  if [[ $seen != *" $i "* && ${table[$i]} != not_found ]]; then echo "vault dispatcher: bucket $i of VAULT_DISPATCH is ${table[$i]}, but no selector hashes there: make it not_found" >&2; exit 1; fi
+done

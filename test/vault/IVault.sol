@@ -20,6 +20,10 @@ interface IVault {
     function setOperator(address, bool) external returns (bool);
     function supportsInterface(bytes4) external pure returns (bool);
     function swapExactIn(address[] calldata, uint256, uint256, address, uint256) external returns (uint256);
+    function swapExactOut(address[] calldata, uint256, uint256, address, uint256) external returns (uint256);
+    function swapExactOutFromInternal(address[] calldata, uint256, uint256, address, uint256) external returns (uint256);
+    function swapExactOutInternal(address[] calldata, uint256, uint256, uint256) external returns (uint256);
+    function swapExactOutToInternal(address[] calldata, uint256, uint256, uint256) external returns (uint256);
     function swapFromInternal(address[] calldata, uint256, uint256, address, uint256) external returns (uint256);
     function swapInternal(address[] calldata, uint256, uint256, uint256) external returns (uint256);
     function swapToInternal(address[] calldata, uint256, uint256, uint256) external returns (uint256);

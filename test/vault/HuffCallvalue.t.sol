@@ -6,12 +6,13 @@ import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
 
-/// No vault function is payable: the reference reverts with empty data when ETH is attached to any selector.
-/// The Huff dispatcher folds `callvalue` into the selector check of each jump table target (and of swapInternal,
-/// which is checked before the table), so a target that dropped it would accept ETH silently. This sends value
-/// with all 23 selectors, once with zero-padded arguments and once with a realistic set.
+/// Of the reference's functions only depositETH is payable, and the port does not have it yet: the reference
+/// reverts with empty data when ETH is attached to any of the port's 27 selectors. The Huff dispatcher folds
+/// `callvalue` into the selector check of each jump table target (and of swapInternal, which is checked before
+/// the table), so a target that dropped it would accept ETH silently. This sends value with all 27 selectors,
+/// once with zero-padded arguments and once with a realistic set.
 contract HuffCallvalueTest is VaultEquivalence {
-    uint256 constant SELECTORS = 23;
+    uint256 constant SELECTORS = 27;
     uint256 constant LARGE_VALUE = 1e30;
     address alice = makeAddr("alice");
     address other = makeAddr("other");
@@ -28,7 +29,7 @@ contract HuffCallvalueTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[23] memory n = [
+        string[27] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -43,6 +44,10 @@ contract HuffCallvalueTest is VaultEquivalence {
             "swapExactIn",
             "swapToInternal",
             "swapFromInternal",
+            "swapExactOut",
+            "swapExactOutInternal",
+            "swapExactOutToInternal",
+            "swapExactOutFromInternal",
             "balanceOf",
             "allowance",
             "isOperator",
@@ -71,14 +76,18 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 11) return IVault.swapExactIn.selector;
         if (i == 12) return IVault.swapToInternal.selector;
         if (i == 13) return IVault.swapFromInternal.selector;
-        if (i == 14) return IVault.balanceOf.selector;
-        if (i == 15) return IVault.allowance.selector;
-        if (i == 16) return IVault.isOperator.selector;
-        if (i == 17) return IVault.totalSupply.selector;
-        if (i == 18) return IVault.pools.selector;
-        if (i == 19) return IVault.oracles.selector;
-        if (i == 20) return IVault.poolId.selector;
-        if (i == 21) return IVault.supportsInterface.selector;
+        if (i == 14) return IVault.swapExactOut.selector;
+        if (i == 15) return IVault.swapExactOutInternal.selector;
+        if (i == 16) return IVault.swapExactOutToInternal.selector;
+        if (i == 17) return IVault.swapExactOutFromInternal.selector;
+        if (i == 18) return IVault.balanceOf.selector;
+        if (i == 19) return IVault.allowance.selector;
+        if (i == 20) return IVault.isOperator.selector;
+        if (i == 21) return IVault.totalSupply.selector;
+        if (i == 22) return IVault.pools.selector;
+        if (i == 23) return IVault.oracles.selector;
+        if (i == 24) return IVault.poolId.selector;
+        if (i == 25) return IVault.supportsInterface.selector;
         return IVault.MINIMUM_LIQUIDITY.selector;
     }
 
@@ -102,14 +111,19 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 11) return abi.encodeCall(IVault.swapExactIn, (path, 1, 0, other, block.timestamp));
         if (i == 12) return abi.encodeCall(IVault.swapToInternal, (path, 1, 0, block.timestamp));
         if (i == 13) return abi.encodeCall(IVault.swapFromInternal, (path, 1, 0, other, block.timestamp));
-        if (i == 14) return abi.encodeCall(IVault.balanceOf, (alice, id));
-        if (i == 15) return abi.encodeCall(IVault.allowance, (alice, other, id));
-        if (i == 16) return abi.encodeCall(IVault.isOperator, (alice, other));
-        if (i == 17) return abi.encodeCall(IVault.totalSupply, (id));
-        if (i == 18) return abi.encodeCall(IVault.pools, (pid));
-        if (i == 19) return abi.encodeCall(IVault.oracles, (pid));
-        if (i == 20) return abi.encodeCall(IVault.poolId, (lo, hi));
-        if (i == 21) return abi.encodeCall(IVault.supportsInterface, (bytes4(0x0f632fb3)));
+        uint256 max = type(uint256).max;
+        if (i == 14) return abi.encodeCall(IVault.swapExactOut, (path, 1, max, other, block.timestamp));
+        if (i == 15) return abi.encodeCall(IVault.swapExactOutInternal, (path, 1, max, block.timestamp));
+        if (i == 16) return abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, max, block.timestamp));
+        if (i == 17) return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, max, other, block.timestamp));
+        if (i == 18) return abi.encodeCall(IVault.balanceOf, (alice, id));
+        if (i == 19) return abi.encodeCall(IVault.allowance, (alice, other, id));
+        if (i == 20) return abi.encodeCall(IVault.isOperator, (alice, other));
+        if (i == 21) return abi.encodeCall(IVault.totalSupply, (id));
+        if (i == 22) return abi.encodeCall(IVault.pools, (pid));
+        if (i == 23) return abi.encodeCall(IVault.oracles, (pid));
+        if (i == 24) return abi.encodeCall(IVault.poolId, (lo, hi));
+        if (i == 25) return abi.encodeCall(IVault.supportsInterface, (bytes4(0x0f632fb3)));
         return abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
     }
 
