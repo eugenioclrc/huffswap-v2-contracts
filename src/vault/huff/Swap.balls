@@ -108,7 +108,7 @@ const SWAP_EVENT
 /// elements are" (firstPos <= firstPos + 32 * count) once both are below 2^64; above that the first test
 /// already fails, so wrapped sums cannot hide a failure.
 /// Reads calldata only; reverts with empty data.
-fn _DECODE_PATH(firstPos, bad) -> (lastPos) {
+fn _DECODE_PATH(bad, firstPos) -> (lastPos) {
     count = calldataload(sub(firstPos, 0x20))
     REVERT_EMPTY_IF(
         or(
@@ -156,7 +156,7 @@ fn _POOL_ID(token0, token1) -> (id) {
 /// cannot fire either); the denominator is nonzero because reserveIn is. As reserveIn * 1000 > 0,
 /// amountOut < reserveOut: the hop never drains the output reserve, so reserveOut - amountOut cannot underflow and
 /// stays nonzero.
-fn _QUOTE(amountIn, reserveIn, reserveOut) -> (amountOut) {
+fn _QUOTE(amountIn, reserveOut, reserveIn) -> (amountOut) {
     REQUIRE<__FUNC_SIG(InsufficientLiquidity)>(mul(reserveIn, reserveOut))
     withFee = mul(amountIn, 0x3e5)
     amountOut = div(mul(withFee, reserveOut), add(mul(reserveIn, 0x3e8), withFee))
@@ -207,7 +207,7 @@ fn _EMIT_SWAP(amount0In, amount1In, amount0Out, amount1Out, id) -> () {
 /// amountIn below 2^112 in an exact-input hop, and by one below 2^234 in an exact-output hop (SwapOut.balls),
 /// whose input can pass 2^112 before this check; either way the sum is below 2^235, so the add in the hop cannot
 /// wrap before this check (invariant 5).
-fn _SWAP_UPDATE(id, packed, balance0, balance1) -> () {
+fn _SWAP_UPDATE(packed, id, balance0, balance1) -> () {
     REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(balance0, balance1), MASK112)))
     // uint32 arithmetic: the elapsed time wraps mod 2^32. _QUOTE (or _QUOTE_IN) required both old reserves, so
     // of the reference's TWAP conditions (timeElapsed > 0 && reserve0 != 0 && reserve1 != 0) only the elapsed
@@ -225,8 +225,8 @@ fn _HOP_01(tokenIn, tokenOut, amountIn) -> (amountOut) {
     packed = sload(id)
     reserve0 = and(packed, MASK112)
     reserve1 = and(shr(0x70, packed), MASK112)
-    amountOut = _QUOTE(amountIn, reserve0, reserve1)
-    _SWAP_UPDATE(id, packed, add(reserve0, amountIn), sub(reserve1, amountOut))
+    amountOut = _QUOTE(amountIn, reserve1, reserve0)
+    _SWAP_UPDATE(packed, id, add(reserve0, amountIn), sub(reserve1, amountOut))
     _EMIT_SWAP(amountIn, 0x00, 0x00, amountOut, id)
 }
 
@@ -240,8 +240,8 @@ fn _HOP_10(tokenIn, tokenOut, amountIn) -> (amountOut) {
     packed = sload(id)
     reserve0 = and(packed, MASK112)
     reserve1 = and(shr(0x70, packed), MASK112)
-    amountOut = _QUOTE(amountIn, reserve1, reserve0)
-    _SWAP_UPDATE(id, packed, sub(reserve0, amountOut), add(reserve1, amountIn))
+    amountOut = _QUOTE(amountIn, reserve0, reserve1)
+    _SWAP_UPDATE(packed, id, sub(reserve0, amountOut), add(reserve1, amountIn))
     _EMIT_SWAP(0x00, amountIn, amountOut, 0x00, id)
 }
 
@@ -300,7 +300,7 @@ fn _FINISH(amountOut) -> () {
 fn SWAP_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     // the dispatcher skips the callvalue check for swapInternal: nonpayable is tested here, with the decoder
-    lastPos = _DECODE_PATH(firstPos, or(callvalue(), lt(calldatasize(), 0x84)))
+    lastPos = _DECODE_PATH(or(callvalue(), lt(calldatasize(), 0x84)), firstPos)
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED), so there is nothing to clear
     CHECK_UNLOCKED()
@@ -321,7 +321,7 @@ fn SWAP_INTERNAL() -> () {
 /// Reverts: steps 1-3 and 5-9 of the header's revert order (no receiver to check).
 fn SWAP_TO_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
-    lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    lastPos = _DECODE_PATH(lt(calldatasize(), 0x84), firstPos)
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
@@ -340,7 +340,7 @@ fn SWAP_EXACT_IN() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
-    lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), firstPos)
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
@@ -348,7 +348,7 @@ fn SWAP_EXACT_IN() -> () {
     received = _PULL(LOAD_ADDRESS(firstPos), calldataload(0x24))
     amountOut = _ROUTE(firstPos, received, lastPos)
     // the last element was checked by the last hop
-    ERC20_TRANSFER(calldataload(lastPos), receiver, amountOut)
+    ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
     _FINISH(amountOut)
 }
 
@@ -360,7 +360,7 @@ fn SWAP_FROM_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
-    lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), firstPos)
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
@@ -369,6 +369,6 @@ fn SWAP_FROM_INTERNAL() -> () {
     _DEBIT(caller(), LOAD_ADDRESS(firstPos), amountIn)
     amountOut = _ROUTE(firstPos, amountIn, lastPos)
     // the last element was checked by the last hop
-    ERC20_TRANSFER(calldataload(lastPos), receiver, amountOut)
+    ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
     _FINISH(amountOut)
 }

@@ -15,7 +15,7 @@ fn ERC20_BALANCE_OF(token, account) -> (amount) {
 }
 
 
-fn ERC20_TRANSFER(token, to, amount) {
+fn ERC20_TRANSFER(to, amount, token) {
   mstore(0x00, TRANSFER_WORD)
   mstore(0x14, to)
   mstore(0x34, amount)

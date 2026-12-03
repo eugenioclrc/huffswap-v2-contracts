@@ -84,7 +84,7 @@ fn _SELF_BALANCE(token) -> (amount) {
 /// Like this solady version it has no extcodesize test (a call to an address without code succeeds with no
 /// returndata): a token with no code was already rejected by the _SELF_BALANCE call before it in
 /// _PULL_UNCAPPED.
-fn _TRANSFER_FROM_CALLER(token, amount) {
+fn _TRANSFER_FROM_CALLER(amount, token) {
     mstore(0x00, TRANSFER_FROM_SIG)
     mstore(0x20, caller())
     mstore(0x40, address())
@@ -102,7 +102,7 @@ fn _TRANSFER_FROM_CALLER(token, amount) {
 /// Scratch: 0x00..0x7f. Callers: _PULL, and SwapOut.balls (_PULL_EXACT).
 fn _PULL_UNCAPPED(token, amount) -> (received) {
     before = _SELF_BALANCE(token)
-    _TRANSFER_FROM_CALLER(token, amount)
+    _TRANSFER_FROM_CALLER(amount, token)
     afterPull = _SELF_BALANCE(token)
     // the reference subtracts with checked arithmetic
     PANIC_IF<0x11>(lt(afterPull, before))
@@ -203,7 +203,7 @@ fn WITHDRAW() -> () {
     LOCK()
     _DEBIT(caller(), token, amount)
     _EMIT_TRANSFER(amount, caller(), 0x00, token)
-    ERC20_TRANSFER(token, caller(), amount)
+    ERC20_TRANSFER(caller(), amount, token)
     UNLOCK()
     stop()
 }

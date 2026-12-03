@@ -112,7 +112,7 @@ fn ADD_LIQUIDITY() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     LOCK()
-    _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
+    _ADD_PREPARE(token1, calldataload(0x44), calldataload(0x64), token0)
     _PULL_PAIRED(token0, token1)
     _FINISH_ADD()
     UNLOCK()
@@ -130,7 +130,7 @@ fn ADD_LIQUIDITY_INTERNAL() -> () {
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
+    _ADD_PREPARE(token1, calldataload(0x44), calldataload(0x64), token0)
     _DEBIT(caller(), token0, mload(0x120))
     _DEBIT(caller(), token1, mload(0x140))
     _FINISH_ADD()
@@ -150,9 +150,9 @@ fn REMOVE_LIQUIDITY() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     LOCK()
-    _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
-    ERC20_TRANSFER(token0, caller(), mload(0x120))
-    ERC20_TRANSFER(token1, caller(), mload(0x140))
+    _REMOVE(token0, token1, calldataload(0x84), calldataload(0x64), calldataload(0x44))
+    ERC20_TRANSFER(caller(), mload(0x120), token0)
+    ERC20_TRANSFER(caller(), mload(0x140), token1)
     UNLOCK()
     _RETURN_AMOUNTS()
 }
@@ -168,7 +168,7 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
+    _REMOVE(token0, token1, calldataload(0x84), calldataload(0x64), calldataload(0x44))
     _CREDIT(caller(), token0, mload(0x120))
     _CREDIT(caller(), token1, mload(0x140))
     _RETURN_AMOUNTS()
@@ -181,7 +181,7 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
 /// First half of _add: Overflow() = 0x35278d12 when a desired amount is above type(uint112).max, the sorted
 /// poolId (UnsortedTokens()), the frame (_LOAD_POOL), the optimal amounts at 0x120 / 0x140, then the mins read
 /// from calldata (0x84 / 0xa4): InsufficientAmount0() = 0x7a1689ac, InsufficientAmount1() = 0x79d1b9c9.
-fn _ADD_PREPARE(token0, token1, desired0, desired1) -> () {
+fn _ADD_PREPARE(token1, desired0, desired1, token0) -> () {
     // when either desired amount is above uint112
     REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(desired0, desired1), MASK112)))
     id = _SORTED_POOL_ID(token0, token1)
@@ -303,8 +303,8 @@ fn _MINT_NEXT() -> () {
     supply = mload(0x100)
     // the reference multiplies with checked arithmetic (_MULC); the divisions are by reserves that are != 0
     // because supply != 0 (invariant 4)
-    shares0 = div(_MULC(mload(0x120), supply), mload(0xa0))
-    shares1 = div(_MULC(mload(0x140), supply), mload(0xc0))
+    shares0 = div(_MULC(supply, mload(0x120)), mload(0xa0))
+    shares1 = div(_MULC(supply, mload(0x140)), mload(0xc0))
     shares = MIN(shares0, shares1)
     REQUIRE<__FUNC_SIG(InsufficientLiquidityMinted)>(shares)
     mstore(0x160, shares)
@@ -330,7 +330,7 @@ fn _MINT_TAIL() -> () {
 
 /// _remove: burns shares of the caller's balance of the (token0, token1) pool and takes amount0 / amount1
 /// out of its reserves, leaving both amounts at 0x120 / 0x140 for the payout.
-fn _REMOVE(token0, token1, shares, min0, min1) -> () {
+fn _REMOVE(token0, token1, min1, min0, shares) -> () {
     id = _SORTED_POOL_ID(token0, token1)
     _LOAD_POOL(id)
     _REMOVE_AMOUNTS(shares, min0, min1)
@@ -344,8 +344,8 @@ fn _REMOVE(token0, token1, shares, min0, min1) -> () {
 fn _REMOVE_AMOUNTS(shares, min0, min1) -> () {
     supply = mload(0x100)
     REQUIRE<__FUNC_SIG(InsufficientLiquidityBurned)>(supply)
-    amount0 = div(_MULC(shares, mload(0xa0)), supply)
-    amount1 = div(_MULC(shares, mload(0xc0)), supply)
+    amount0 = div(_MULC(mload(0xa0), shares), supply)
+    amount1 = div(_MULC(mload(0xc0), shares), supply)
     mstore(0x120, amount0)
     mstore(0x140, amount1)
     REQUIRE<__FUNC_SIG(InsufficientLiquidityBurned)>(and(lt(0x00, amount0), lt(0x00, amount1)))
@@ -434,7 +434,7 @@ fn _TWAP(elapsed) -> () {
 
 /// x * y with Solidity 0.8's checked semantics: Panic(0x11) when the product overflows. The test is
 /// y != 0 && z / y != x, folded into one value (y times the mismatch flag) so it needs no branch.
-fn _MULC(x, y) -> (z) {
+fn _MULC(y, x) -> (z) {
     z = mul(x, y)
     PANIC_IF<0x11>(mul(y, iszero(eq(div(z, y), x))))
 }
