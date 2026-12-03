@@ -155,7 +155,7 @@ fn _CHECK_RECEIVER(receiver) {
 /// emit Transfer(msg.sender, sender, receiver, id, amount), the ERC-6909 event (caller and amount in the
 /// data, sender, receiver and id indexed). sender = 0 is a mint / deposit, receiver = 0 a burn / withdrawal.
 /// Scratch: 0x00..0x3f.
-fn _EMIT_TRANSFER(sender, receiver, id, amount) {
+fn _EMIT_TRANSFER(amount, sender, receiver, id) {
     mstore(0x00, caller())
     mstore(0x20, amount)
     log4(0x00, 0x40, TRANSFER_EVENT, sender, receiver, id)
@@ -184,7 +184,7 @@ fn DEPOSIT() -> () {
     LOCK()
     received = _PULL(token, amount)
     _CREDIT(caller(), token, received)
-    _EMIT_TRANSFER(0x00, caller(), token, received)
+    _EMIT_TRANSFER(received, 0x00, caller(), token)
     UNLOCK()
     // _EMIT_TRANSFER left the amount in the word at 0x20, and UNLOCK only touches transient storage
     return(0x20, 0x20)
@@ -202,7 +202,7 @@ fn WITHDRAW() -> () {
     amount = calldataload(0x24)
     LOCK()
     _DEBIT(caller(), token, amount)
-    _EMIT_TRANSFER(caller(), 0x00, token, amount)
+    _EMIT_TRANSFER(amount, caller(), 0x00, token)
     ERC20_TRANSFER(token, caller(), amount)
     UNLOCK()
     stop()
@@ -221,7 +221,7 @@ fn TRANSFER() -> () {
     _CHECK_RECEIVER(receiver)
     _DEBIT(caller(), id, amount)
     _CREDIT(receiver, id, amount)
-    _EMIT_TRANSFER(caller(), receiver, id, amount)
+    _EMIT_TRANSFER(amount, caller(), receiver, id)
     mstore(0x00, 0x01)
     return(0x00, 0x20)
 }
@@ -243,7 +243,7 @@ fn TRANSFER_FROM() -> () {
     AUTHORIZE(sender, id, amount)
     _DEBIT(sender, id, amount)
     _CREDIT(receiver, id, amount)
-    _EMIT_TRANSFER(sender, receiver, id, amount)
+    _EMIT_TRANSFER(amount, sender, receiver, id)
     mstore(0x00, 0x01)
     return(0x00, 0x20)
 }
@@ -300,7 +300,7 @@ fn DEPOSIT_ETH() -> () {
     ok = call(gas(), WETH, callvalue(), 0x00, 0x04, 0x00, 0x00)
     BUBBLE_REVERT_UNLESS(ok)
     _CREDIT(caller(), WETH, callvalue())
-    _EMIT_TRANSFER(0x00, caller(), WETH, callvalue())
+    _EMIT_TRANSFER(callvalue(), 0x00, caller(), WETH)
     UNLOCK()
     // _EMIT_TRANSFER left the amount in the word at 0x20, and UNLOCK only touches transient storage
     return(0x20, 0x20)

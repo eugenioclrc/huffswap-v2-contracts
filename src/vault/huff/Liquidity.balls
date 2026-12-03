@@ -251,7 +251,7 @@ fn _REPAIR() -> () {
 fn _CREDIT_EXCESS(excess, token) -> () {
     _CREDIT(caller(), token, excess)
     // Transfer(msg.sender, address(0), msg.sender, token, excess)
-    _EMIT_TRANSFER(0x00, caller(), token, excess)
+    _EMIT_TRANSFER(excess, 0x00, caller(), token)
 }
 
 /// Second half of _add, once the amounts at 0x120 / 0x140 are paid: mints the shares, moves the reserves to
@@ -293,7 +293,7 @@ fn _MINT_FIRST() -> () {
     // reference writes totalSupply twice (MINIMUM_LIQUIDITY, then += shares) to the same final value
     mstore(0x100, MINIMUM_LIQUIDITY)
     _CREDIT(0x00, id, MINIMUM_LIQUIDITY)
-    _EMIT_TRANSFER(0x00, 0x00, id, MINIMUM_LIQUIDITY)
+    _EMIT_TRANSFER(MINIMUM_LIQUIDITY, 0x00, 0x00, id)
 }
 
 /// Later mints: shares = min(amount0 * supply / reserve0, amount1 * supply / reserve1), written at 0x160;
@@ -321,7 +321,7 @@ fn _MINT_TAIL() -> () {
     PANIC_IF<0x11>(lt(updated, supply))
     sstore(add(id, 0x03), updated)
     _CREDIT(caller(), id, shares)
-    _EMIT_TRANSFER(0x00, caller(), id, shares)
+    _EMIT_TRANSFER(shares, 0x00, caller(), id)
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -362,7 +362,7 @@ fn _BURN(id, shares) -> () {
     // and amountN < reserveN below
     sstore(add(id, 0x03), sub(mload(0x100), shares))
     // Transfer(msg.sender, msg.sender, address(0), id, shares)
-    _EMIT_TRANSFER(caller(), 0x00, id, shares)
+    _EMIT_TRANSFER(shares, caller(), 0x00, id)
     amount0 = mload(0x120)
     amount1 = mload(0x140)
     _UPDATE_POOL(sub(mload(0xa0), amount0), sub(mload(0xc0), amount1))
