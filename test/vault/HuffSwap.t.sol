@@ -10,7 +10,7 @@ import {SwapTest} from "./Swap.t.sol";
 import {VaultGasTest} from "./Vault.gas.t.sol";
 import {VaultDifferentialTest} from "../invariant/VaultDifferential.t.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
-import {FeeOnTransferToken} from "./mocks.sol";
+import {FeeOnTransferToken, etchWETH} from "./mocks.sol";
 
 /// The whole Swap suite on the Huff port.
 contract SwapTestHuff is SwapTest {
@@ -29,6 +29,7 @@ contract VaultDifferentialTestHuff is VaultDifferentialTest {
 /// Gas of the Huff vault (forge test --mc VaultGasTestHuff -vv).
 contract VaultGasTestHuff is VaultGasTest {
     function _deployVault() internal override returns (HuffSwapVault) {
+        etchWETH(vm); // the Huff vault's WETH constant is WETH9, and the bench calls depositETH
         return HuffSwapVault(deployVault(vm));
     }
 }

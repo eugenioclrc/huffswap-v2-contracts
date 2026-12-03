@@ -17,7 +17,7 @@ import {etchWETH} from "./mocks.sol";
 //    the first pair and calls swap on each pair with amounts computed off-chain. Includes the token transfer and the
 //    swap calls; excludes the quote (no router, no getReserves in the measured call).
 // 2. Uniswap V2 + Router02: the official UniswapV2Router02, called by a token holder (the bot) whose approvals to
-//    the router (tokens and LP tokens) are already set: swapExactTokensForTokens, addLiquidity, removeLiquidity.
+//    the router (tokens and LP tokens) are already set: swapExactTokensForTokens, swapTokensForExactTokens, addLiquidity, removeLiquidity.
 //    Includes everything the router does on-chain (quotes from getReserves, pairFor, getPair on addLiquidity,
 //    transferFrom of the tokens or LP tokens) and decoding the amounts it returns; excludes the approvals.
 // 3. HuffSwap vault in Solidity (VaultGasTest).
@@ -33,7 +33,7 @@ import {etchWETH} from "./mocks.sol";
 // or the transaction calldata. Each measured call is the first access to the router, the factory, the pairs, the
 // vault, the tokens and their slots in its transaction: every row replays a snapshot taken before the test reads any
 // of them, so the figures are the same with forge's isolate on (the default) or off. Gas refunds are settled at the
-// end of the transaction, so gasleft() shows none, for any arm; test_gasComparison prints them on a second line for
+// end of the transaction, so gasleft() shows none, for any arm; test_gasComparison and test_gasExactOut print them on a second line for
 // the rows that earn one. Uniswap V2 earns them (its storage lock, and in removeLiquidity the pair's own LP balance,
 // are restored within the transaction), so its rows overstate what it costs; the vault locks with transient storage
 // and earns none.
@@ -58,6 +58,14 @@ interface IUniswapV2Router02 {
     function swapExactTokensForTokens(
         uint256 amountIn,
         uint256 amountOutMin,
+        address[] calldata path,
+        address to,
+        uint256 deadline
+    ) external returns (uint256[] memory amounts);
+
+    function swapTokensForExactTokens(
+        uint256 amountOut,
+        uint256 amountInMax,
         address[] calldata path,
         address to,
         uint256 deadline
@@ -122,6 +130,19 @@ contract VaultBot {
         uint256[] memory amounts = router.swapExactTokensForTokens(amountIn, 0, path, address(this), block.timestamp);
         gasUsed = g - gasleft();
         amountOut = amounts[amounts.length - 1];
+    }
+
+    /// Router02 swapTokensForExactTokens: quote every hop backwards, pull the input into the first pair, then
+    /// pair -> pair -> bot.
+    function routerSwapExactOut(address[] calldata path, uint256 amountOut)
+        external
+        returns (uint256 gasUsed, uint256 amountIn)
+    {
+        uint256 g = gasleft();
+        uint256[] memory amounts =
+            router.swapTokensForExactTokens(amountOut, type(uint256).max, path, address(this), block.timestamp);
+        gasUsed = g - gasleft();
+        amountIn = amounts[0];
     }
 
     /// Router02 addLiquidity: optimal amounts from the reserves, both tokens pulled into the pair, LP tokens minted
@@ -240,12 +261,21 @@ contract VaultBot {
     /// Gas of one vault call, measured around the CALL alone: both implementations get the same calldata and
     /// pay the same overhead. A revert is bubbled up.
     function exec(bytes calldata data) external returns (uint256 gasUsed) {
+        return _exec(data, 0);
+    }
+
+    /// exec with ETH sent from the bot's own balance (depositETH).
+    function execValue(bytes calldata data, uint256 value) external returns (uint256 gasUsed) {
+        return _exec(data, value);
+    }
+
+    function _exec(bytes calldata data, uint256 value) private returns (uint256 gasUsed) {
         address target = address(vault);
         assembly ("memory-safe") {
             let ptr := mload(0x40)
             calldatacopy(ptr, data.offset, data.length)
             let g := gas()
-            let ok := call(gas(), target, 0, ptr, data.length, 0, 0)
+            let ok := call(gas(), target, value, ptr, data.length, 0, 0)
             gasUsed := sub(g, gas())
             if iszero(ok) {
                 returndatacopy(ptr, 0, returndatasize())
@@ -317,6 +347,9 @@ contract VaultGasTest is Test {
         bot.deposit(A, BOT_FUNDS / 2);
         bot.deposit(B, BOT_FUNDS / 2);
         bot.deposit(C, BOT_FUNDS / 2);
+        // the bot also holds an internal WETH balance, so the depositETH row writes no balance for the first time
+        vm.deal(address(bot), 10 ether);
+        bot.execValue(abi.encodeCall(IVault.depositETH, ()), 1 ether);
 
         // Warm-up so reserves, TWAP slots and balances are all non-zero: one swap through each vault swap
         // function, and as many on the pairs (core and router), so pairs and vault pools keep the same reserves.
@@ -389,6 +422,23 @@ contract VaultGasTest is Test {
         _row("swapToInternal 2 hops", abi.encodeCall(IVault.swapToInternal, (twoHops, AMOUNT_IN, 0, t)));
         _row("swapFromInternal 1 hop", abi.encodeCall(IVault.swapFromInternal, (oneHop, AMOUNT_IN, 0, b, t)));
         _row("swapFromInternal 2 hops", abi.encodeCall(IVault.swapFromInternal, (twoHops, AMOUNT_IN, 0, b, t)));
+        // exact output: the amountOut that AMOUNT_IN buys on exact input (outsUni*), amountInMax unbounded
+        uint256 out1 = outsUni1[0][1];
+        uint256 out2 = outsUni2[1][1];
+        uint256 max = type(uint256).max;
+        _row("swapExactOut 1 hop", abi.encodeCall(IVault.swapExactOut, (oneHop, out1, max, b, t)));
+        _row("swapExactOut 2 hops", abi.encodeCall(IVault.swapExactOut, (twoHops, out2, max, b, t)));
+        _row("swapExactOutInternal 1 hop", abi.encodeCall(IVault.swapExactOutInternal, (oneHop, out1, max, t)));
+        _row("swapExactOutInternal 2 hops", abi.encodeCall(IVault.swapExactOutInternal, (twoHops, out2, max, t)));
+        _row("swapExactOutToInternal 1 hop", abi.encodeCall(IVault.swapExactOutToInternal, (oneHop, out1, max, t)));
+        _row("swapExactOutToInternal 2 hops", abi.encodeCall(IVault.swapExactOutToInternal, (twoHops, out2, max, t)));
+        _row(
+            "swapExactOutFromInternal 1 hop", abi.encodeCall(IVault.swapExactOutFromInternal, (oneHop, out1, max, b, t))
+        );
+        _row(
+            "swapExactOutFromInternal 2 hops",
+            abi.encodeCall(IVault.swapExactOutFromInternal, (twoHops, out2, max, b, t))
+        );
         // through the bot's Solidity helpers, like the pair rows: these two columns compare with each other
         _botRow("bot: swapInternal 1 hop", oneHop, false);
         _botRow("bot: swapInternal 2 hops", twoHops, false);
@@ -404,6 +454,7 @@ contract VaultGasTest is Test {
 
         _row("deposit", abi.encodeCall(IVault.deposit, (A, AMOUNT_IN)));
         _row("withdraw", abi.encodeCall(IVault.withdraw, (C, AMOUNT_IN)));
+        _rowValue("depositETH", abi.encodeCall(IVault.depositETH, ()), AMOUNT_IN);
         _row("transfer", abi.encodeCall(IVault.transfer, (me, idA, AMOUNT_IN))); // both balances non-zero
         _row("transferFrom", abi.encodeCall(IVault.transferFrom, (me, b, idA, AMOUNT_IN))); // spends an allowance
         _row("approve", abi.encodeCall(IVault.approve, (me, idA, AMOUNT_IN))); // zero to non-zero
@@ -418,6 +469,7 @@ contract VaultGasTest is Test {
         _row("poolId", abi.encodeCall(IVault.poolId, (A, B)));
         _row("supportsInterface", abi.encodeCall(IVault.supportsInterface, (bytes4(0x0f632fb3))));
         _row("MINIMUM_LIQUIDITY", abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ()));
+        _row("WETH", abi.encodeCall(IVault.WETH, ()));
 
         emit log_named_uint("runtime size (bytes)", address(vault).code.length);
     }
@@ -481,9 +533,11 @@ contract VaultGasTest is Test {
         );
     }
 
-    /// The four exact-output swaps, 1 and 2 hops, for the amountOut that AMOUNT_IN buys on exact input
-    /// (forge test --mt test_gasExactOut -vv). Each must pull or debit at most AMOUNT_IN.
-    function test_gasExactOut() public virtual {
+    /// Router02's swapTokensForExactTokens and the four exact-output swaps, 1 and 2 hops, for the amountOut that
+    /// AMOUNT_IN buys on exact input (forge test --mt test_gasExactOut -vv). Each must pull or debit at most
+    /// AMOUNT_IN, and every vault row must charge what Router02 does. V2 core has no row: a bot's direct pair swap
+    /// is the same for exact input and exact output (the amounts are computed off-chain).
+    function test_gasExactOut() public {
         vm.warp(block.timestamp + 12);
         address[] memory oneHop = _path(A, B);
         address[] memory twoHops = _path(A, B, C);
@@ -492,28 +546,36 @@ contract VaultGasTest is Test {
     }
 
     function _exactOutRows(string memory label, address[] memory path, uint256 amountOut) internal {
+        (uint256 gasUsed, uint256 uniIn, int64 refund) =
+            _measure(abi.encodeCall(bot.routerSwapExactOut, (path, amountOut)));
+        assertGt(uniIn, 0, "exact out must charge something");
+        assertLe(uniIn, AMOUNT_IN, "exact out cannot cost more than the exact-in amount that buys the same");
+        _logRow(string.concat(label, "UniV2 Router02 swapTokensForExactTokens"), gasUsed, refund);
         _exactOutRow(
             string.concat(label, "vault swapExactOutInternal"),
-            abi.encodeCall(bot.vaultSwapExactOutInternal, (path, amountOut))
+            abi.encodeCall(bot.vaultSwapExactOutInternal, (path, amountOut)),
+            uniIn
         );
         _exactOutRow(
             string.concat(label, "vault swapExactOut (wallet to wallet)"),
-            abi.encodeCall(bot.vaultSwapExactOut, (path, amountOut))
+            abi.encodeCall(bot.vaultSwapExactOut, (path, amountOut)),
+            uniIn
         );
         _exactOutRow(
             string.concat(label, "vault swapExactOutToInternal (pull)"),
-            abi.encodeCall(bot.vaultSwapExactOutToInternal, (path, amountOut))
+            abi.encodeCall(bot.vaultSwapExactOutToInternal, (path, amountOut)),
+            uniIn
         );
         _exactOutRow(
             string.concat(label, "vault swapExactOutFromInternal (push)"),
-            abi.encodeCall(bot.vaultSwapExactOutFromInternal, (path, amountOut))
+            abi.encodeCall(bot.vaultSwapExactOutFromInternal, (path, amountOut)),
+            uniIn
         );
     }
 
-    function _exactOutRow(string memory name, bytes memory botCall) internal {
+    function _exactOutRow(string memory name, bytes memory botCall, uint256 expectedIn) internal {
         (uint256 gasUsed, uint256 amountIn, int64 refund) = _measure(botCall);
-        assertGt(amountIn, 0, "exact out must charge something");
-        assertLe(amountIn, AMOUNT_IN, "exact out cannot cost more than the exact-in amount that buys the same");
+        assertEq(amountIn, expectedIn, "every arm must price like UniswapV2");
         _logRow(name, gasUsed, refund);
     }
 
@@ -522,6 +584,14 @@ contract VaultGasTest is Test {
     function _row(string memory name, bytes memory data) internal {
         uint256 snap = VmState(address(vm)).snapshotState();
         uint256 gasUsed = bot.exec(data);
+        VmState(address(vm)).revertToState(snap);
+        emit log_named_uint(name, gasUsed);
+    }
+
+    /// _row for a call that sends ETH from the bot.
+    function _rowValue(string memory name, bytes memory data, uint256 value) internal {
+        uint256 snap = VmState(address(vm)).snapshotState();
+        uint256 gasUsed = bot.execValue(data, value);
         VmState(address(vm)).revertToState(snap);
         emit log_named_uint(name, gasUsed);
     }
