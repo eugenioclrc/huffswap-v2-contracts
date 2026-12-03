@@ -605,6 +605,32 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(address(vault)), rb + vault.balanceOf(alice, _id(b)));
     }
 
+    /// Three pools, a/b, b/c and c/a. A path of three hops through them is the only one on which a hop starts from
+    /// what the previous _HOP_NEXT / _HOP_OUT_NEXT left on the stack.
+    function _seedTriangle() internal returns (address[] memory p) {
+        _seed(a, b, 100e18, 50e18);
+        _seed(b, c, 80e18, 120e18);
+        _seed(c, a, 60e18, 90e18);
+        _deposit(alice, a, 10e18);
+        p = new address[](4);
+    }
+
+    function test_threeHopsExactIn() public {
+        address[] memory p = _seedTriangle();
+        (p[0], p[1], p[2], p[3]) = (address(a), address(b), address(c), address(a));
+        uint256 expected = _out(_out(_out(1e18, 100e18, 50e18), 80e18, 120e18), 60e18, 90e18);
+        vm.prank(alice);
+        assertEq(vault.swapInternal(p, 1e18, 0, block.timestamp), expected);
+    }
+
+    function test_threeHopsExactOut() public {
+        address[] memory p = _seedTriangle();
+        (p[0], p[1], p[2], p[3]) = (address(a), address(c), address(b), address(a));
+        uint256 expected = _in(_in(_in(1e17, 50e18, 100e18), 120e18, 80e18), 90e18, 60e18);
+        vm.prank(alice);
+        assertEq(vault.swapExactOutInternal(p, 1e17, type(uint256).max, block.timestamp), expected);
+    }
+
     function test_exactOutAmountEdges() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, a, type(uint112).max);

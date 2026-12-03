@@ -170,7 +170,7 @@ fn _QUOTE(amountIn, reserveOut, reserveIn) -> (amountOut) {
 /// Both reserves are nonzero (_QUOTE, or _QUOTE_IN in SwapOut.balls, required them), so neither div is by 0.
 /// The quotient is below 2^224 and elapsed below 2^32, so the products fit; the additions wrap mod 2^256 on
 /// purpose, as in the reference's unchecked block.
-fn _SWAP_TWAP(elapsed, id, packed) -> () {
+fn _SWAP_TWAP(id, elapsed, packed) -> () {
     reserve0 = and(packed, MASK112)
     reserve1 = and(shr(0x70, packed), MASK112)
     slot0 = add(id, 0x01)
@@ -212,7 +212,7 @@ fn _SWAP_UPDATE(packed, id, balance0, balance1) -> () {
     // uint32 arithmetic: the elapsed time wraps mod 2^32. _QUOTE (or _QUOTE_IN) required both old reserves, so
     // of the reference's TWAP conditions (timeElapsed > 0 && reserve0 != 0 && reserve1 != 0) only the elapsed
     // time is left to test.
-    SWAP_TWAP_IF(and(sub(timestamp(), shr(0xe0, packed)), MASK32), id, packed)
+    SWAP_TWAP_IF(id, and(sub(timestamp(), shr(0xe0, packed)), MASK32), packed)
     _STORE_POOL(id, balance0, balance1)
 }
 
@@ -255,7 +255,7 @@ fn _HOP_10(tokenIn, tokenOut, amountIn) -> (amountOut) {
 /// pos: the position of path[0]. amount: the swap's input (the debited amountIn, or what _PULL received).
 /// tokenOut comes out twice: one copy for the hop, one kept as the next tokenIn. nextPos is the position of
 /// tokenOut, which HOPS compares with lastPos.
-fn _HOPS_START(pos, amount) -> (tokenIn, tokenOut, amountIn, tokenOut, nextPos) {
+fn _HOPS_START(pos, amount) -> (tokenIn, tokenOut, amountIn, nextPos, tokenOut) {
     nextPos = add(pos, 0x20)
     tokenOut = calldataload(nextPos)
     // path[1] clean and 1 <= amount <= type(uint112).max, as one comparison: amount - 1 wraps
@@ -268,7 +268,7 @@ fn _HOPS_START(pos, amount) -> (tokenIn, tokenOut, amountIn, tokenOut, nextPos) 
 /// Between hops: the last output becomes the next input (amountIn and tokenIn pass through: tokenIn is the
 /// previous hop's tokenOut) and path[i + 2] is read with its dirty-upper-bits check (LOAD_ADDRESS), then
 /// returned twice as above.
-fn _HOP_NEXT(amountIn, tokenIn, pos) -> (tokenIn, tokenOut, amountIn, tokenOut, nextPos) {
+fn _HOP_NEXT(amountIn, pos, tokenIn) -> (tokenIn, tokenOut, amountIn, nextPos, tokenOut) {
     nextPos = add(pos, 0x20)
     tokenOut = LOAD_ADDRESS(nextPos)
 }

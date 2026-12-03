@@ -179,20 +179,19 @@
 
 #define macro _HOPS_OUT_START() = takes(2) returns(5) {
     // takes:                      [amountOut, pos]
-    swap1                       // [pos, amountOut]
-    dup1                        // [pos, amountOut, amountOut]
-    0x20                        // [pos, amountOut, amountOut, 0x20]
-    dup4                        // [pos, amountOut, amountOut, 0x20, pos]
-    sub                         // [pos, amountOut, amountOut, inPos]
-    swap3                       // [inPos, amountOut, amountOut, pos]
-    LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut]
-    dup4                        // [inPos, amountOut, amountOut, tokenOut, inPos]
-    LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut, tokenIn]
-    swap3                       // [inPos, tokenIn, amountOut, tokenOut, amountOut]
+    dup2                        // [amountOut, pos, amountOut]
+    0x20                        // [amountOut, pos, amountOut, 0x20]
+    dup3                        // [amountOut, pos, amountOut, 0x20, pos]
+    sub                         // [amountOut, pos, amountOut, inPos]
+    swap2                       // [amountOut, inPos, amountOut, pos]
+    LOAD_ADDRESS()              // [amountOut, inPos, amountOut, tokenOut]
+    dup3                        // [amountOut, inPos, amountOut, tokenOut, inPos]
+    LOAD_ADDRESS()              // [amountOut, inPos, amountOut, tokenOut, tokenIn]
+    swap4                       // [tokenIn, inPos, amountOut, tokenOut, amountOut]
     REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
-    //                             [inPos, tokenIn, amountOut, tokenOut]
-    dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
-    // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+    //                             [tokenIn, inPos, amountOut, tokenOut]
+    dup4                        // [tokenIn, inPos, amountOut, tokenOut, tokenIn]
+    // returns:                    [tokenIn, inPos, amountOut, tokenOut, tokenIn]
 }
 
 #define macro _HOP_OUT_01() = takes(3) returns(1) {
@@ -265,17 +264,17 @@
 }
 
 #define macro _HOP_OUT_NEXT() = takes(3) returns(5) {
-    // takes:                      [pos, tokenOut, amountOut]
-    swap2                       // [amountOut, tokenOut, pos]
-    0x20                        // [amountOut, tokenOut, pos, 0x20]
-    swap1                       // [amountOut, tokenOut, 0x20, pos]
-    sub                         // [amountOut, tokenOut, inPos]
-    swap2                       // [inPos, tokenOut, amountOut]
-    dup3                        // [inPos, tokenOut, amountOut, inPos]
-    LOAD_ADDRESS()              // [inPos, tokenOut, amountOut, tokenIn]
-    swap2                       // [inPos, tokenIn, amountOut, tokenOut]
-    dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
-    // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
+    // takes:                      [tokenOut, pos, amountOut]
+    swap1                       // [tokenOut, amountOut, pos]
+    0x20                        // [tokenOut, amountOut, pos, 0x20]
+    swap1                       // [tokenOut, amountOut, 0x20, pos]
+    sub                         // [tokenOut, amountOut, inPos]
+    swap1                       // [tokenOut, inPos, amountOut]
+    dup2                        // [tokenOut, inPos, amountOut, inPos]
+    LOAD_ADDRESS()              // [tokenOut, inPos, amountOut, tokenIn]
+    swap3                       // [tokenIn, inPos, amountOut, tokenOut]
+    dup4                        // [tokenIn, inPos, amountOut, tokenOut, tokenIn]
+    // returns:                    [tokenIn, inPos, amountOut, tokenOut, tokenIn]
 }
 
 #define macro _PULL_EXACT() = takes(2) returns(0) {

@@ -354,14 +354,14 @@
 /// scratch, Sync and Swap logs) and their reverts.
 #define macro HOPS() = takes(3) returns(1) {
     // takes: [last, amount, pos]
-    _HOPS_START()                        // [last, outPos, tokenOut, amount, tokenOut, tokenIn]: outPos is
+    _HOPS_START()                        // [last, tokenOut, outPos, amount, tokenOut, tokenIn]: outPos is
                                          // the position of tokenOut (pos + 32, path[1])
     loop:
         dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
         HOP_BY_DIRECTION()               // side, whose pool (token, token) has no reserves)
-                                         // [last, outPos, tokenOut, amountOut]
-        dup4 dup4 lt iszero done jumpi   // outPos >= last: no hop left
-        _HOP_NEXT()                      // [last, outPos + 32, path[i + 2], amountOut, path[i + 2], tokenOut]
+                                         // [last, tokenOut, outPos, amountOut]
+        dup4 dup3 lt iszero done jumpi   // outPos >= last: no hop left
+        _HOP_NEXT()                      // [last, path[i + 2], outPos + 32, amountOut, path[i + 2], tokenOut]
         loop jump
     done:
         swap3 pop pop pop
@@ -381,10 +381,10 @@
 
 /// _update's oracle block for a swapped pool: accumulates the price oracles unless no time passed. _QUOTE (or
 /// _QUOTE_IN, SwapOut.balls) already required both old reserves, so elapsed is the only condition left.
-/// Stack: [packed, id, elapsed] -> [] (packed: the pool word before the swap, id: its poolId). Storage:
+/// Stack: [packed, elapsed, id] -> [] (packed: the pool word before the swap, id: its poolId). Storage:
 /// writes slots poolId + 1 and poolId + 2.
 #define macro SWAP_TWAP_IF() = takes(3) returns(0) {
-    dup1 iszero none jumpi
+    dup2 iszero none jumpi
     _SWAP_TWAP()
     done jump
     none:
@@ -404,14 +404,14 @@
 /// scratch, Sync and Swap logs, the last pool's first) and their reverts.
 #define macro HOPS_OUT() = takes(3) returns(1) {
     // takes: [first, amount, last]
-    _HOPS_OUT_START()                    // [first, inPos, tokenIn, amount, tokenOut, tokenIn]: inPos is the
+    _HOPS_OUT_START()                    // [first, tokenIn, inPos, amount, tokenOut, tokenIn]: inPos is the
                                          // position of tokenIn (last - 32, path[n - 2])
     loop:
         dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
         HOP_OUT_BY_DIRECTION()           // side, whose pool (token, token) has no reserves)
-                                         // [first, inPos, tokenIn, amountIn]
-        dup4 dup4 gt iszero done jumpi   // inPos <= first: no hop left
-        _HOP_OUT_NEXT()                  // [first, inPos - 32, path[i - 2], amountIn, tokenIn, path[i - 2]]
+                                         // [first, tokenIn, inPos, amountIn]
+        dup4 dup3 gt iszero done jumpi   // inPos <= first: no hop left
+        _HOP_OUT_NEXT()                  // [first, path[i - 2], inPos - 32, amountIn, tokenIn, path[i - 2]]
         loop jump
     done:
         swap3 pop pop pop

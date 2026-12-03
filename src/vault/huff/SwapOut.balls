@@ -148,7 +148,7 @@ fn _HOP_OUT_10(tokenIn, tokenOut, amountOut) -> (amountIn) {
 /// amount check: their amountOut is the input of the hop after them, 1 or more.
 /// pos: the position of the last element. tokenIn comes out twice: one copy for the hop, one kept as the next
 /// tokenOut. inPos is the position of tokenIn, which HOPS_OUT compares with firstPos.
-fn _HOPS_OUT_START(pos, amountOut) -> (tokenIn, tokenOut, amountOut, tokenIn, inPos) {
+fn _HOPS_OUT_START(pos, amountOut) -> (tokenIn, tokenOut, amountOut, inPos, tokenIn) {
     tokenOut = LOAD_ADDRESS(pos)
     inPos = sub(pos, 0x20)
     tokenIn = LOAD_ADDRESS(inPos)
@@ -158,7 +158,7 @@ fn _HOPS_OUT_START(pos, amountOut) -> (tokenIn, tokenOut, amountOut, tokenIn, in
 /// Between hops: the input of the hop that just ran becomes the output of the next one (amountOut and tokenOut
 /// pass through: they are that hop's amountIn and tokenIn), and path[i - 2] is read with its dirty-upper-bits
 /// check (LOAD_ADDRESS), then returned twice as above.
-fn _HOP_OUT_NEXT(amountOut, tokenOut, pos) -> (tokenIn, tokenOut, amountOut, tokenIn, inPos) {
+fn _HOP_OUT_NEXT(amountOut, pos, tokenOut) -> (tokenIn, tokenOut, amountOut, inPos, tokenIn) {
     inPos = sub(pos, 0x20)
     tokenIn = LOAD_ADDRESS(inPos)
 }
