@@ -61,7 +61,9 @@ abstract contract VaultLedger {
             uint256 allowed = allowance[sender][msg.sender][id];
             if (allowed != type(uint256).max) {
                 if (allowed < amount) revert InsufficientPermission();
-                allowance[sender][msg.sender][id] = allowed - amount;
+                unchecked {
+                    allowance[sender][msg.sender][id] = allowed - amount;
+                }
             }
         }
         _debit(sender, id, amount);

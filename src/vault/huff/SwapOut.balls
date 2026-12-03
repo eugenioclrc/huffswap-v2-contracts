@@ -10,7 +10,7 @@
 //   _ROUTE_OUT: HOPS_OUT (template.huff), then the amountInMax check     _routeOut
 //   _HOP_OUT_01 / _HOP_OUT_10, with _POOL_ID and _QUOTE_IN               _swapOut, one fn per direction
 //   _PULL_EXACT, on _PULL_UNCAPPED (Ledger.balls)                        _pullExact on _pullUncapped
-// The rest is Swap.balls': the argument checks (_DECODE_PATH, _CHECK_DEADLINE_AND_PATH, _CHECK_TO), the pool
+// The rest is Swap.balls': the argument checks (_DECODE_PATH, _CHECK_PATH, _CHECK_TO), the pool
 // update and the Swap event (_SWAP_UPDATE, _EMIT_SWAP: _swapOut ends like _swap) and the locked tail (_FINISH).
 //
 // Relies on: template.huff (HOPS_OUT and its branch, LOAD_ADDRESS, CHECK_UNLOCKED, MASK112), Swap.balls (the fns
@@ -48,8 +48,8 @@
 //   1. the ABI decoder, empty revert: short calldata, a `to` with dirty upper bits, a path offset or length
 //      above 2^64 - 1, path elements past the end of calldata (_DECODE_PATH); a call with value is rejected
 //      before, by the dispatcher in src/Vault.huff, also with empty data
-//   2. Reentrancy() = 0xab143c06, the nonReentrant modifier
-//   3. Expired() = 0x203d82d8, then InvalidPath() = 0x20db8267
+//   2. Expired() = 0x203d82d8, the ensure modifier (listed before nonReentrant)
+//   3. Reentrancy() = 0xab143c06, the nonReentrant modifier, then InvalidPath() = 0x20db8267
 //   4. InvalidReceiver() = 0x1e4ec46b (swapExactOut, swapExactOutFromInternal)
 //   5. per hop, from the last pool to the first (hop i is the pool of path[i - 1] and path[i]): one of its two
 //      elements with dirty upper bits (empty); on the last pool, InsufficientOutputAmount() = 0x42301c23 for
@@ -84,7 +84,7 @@ extern _PULL_UNCAPPED() stack(2, 1) writes(CONTROL_FLOW, STORAGE, MEMORY) // Led
 extern _CREDIT() stack(3, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)       // Ledger.balls
 extern _DEBIT() stack(3, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)        // Ledger.balls
 extern _DECODE_PATH() stack(2, 1) writes(CONTROL_FLOW)                   // Swap.balls
-extern _CHECK_DEADLINE_AND_PATH() stack(3, 0) writes(CONTROL_FLOW)       // Swap.balls
+extern _CHECK_PATH() stack(2, 0) writes(CONTROL_FLOW)                    // Swap.balls
 extern _CHECK_TO() stack(1, 0) writes(CONTROL_FLOW)                      // Swap.balls
 extern _POOL_ID() stack(2, 1) writes(MEMORY)                             // Swap.balls
 extern _SWAP_UPDATE() stack(4, 0) writes(CONTROL_FLOW, STORAGE, MEMORY, RECEIPT_LOGS) // Swap.balls
@@ -190,9 +190,10 @@ fn _PULL_EXACT(token, amount) -> () {
 fn SWAP_EXACT_OUT_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED), so there is nothing to clear
     CHECK_UNLOCKED()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     amountOut = calldataload(0x24)
     amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
@@ -210,8 +211,9 @@ fn SWAP_EXACT_OUT_INTERNAL() -> () {
 fn SWAP_EXACT_OUT_TO_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     amountOut = calldataload(0x24)
     amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
@@ -230,8 +232,9 @@ fn SWAP_EXACT_OUT() -> () {
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
     lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountOut = calldataload(0x24)
     amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
@@ -251,8 +254,9 @@ fn SWAP_EXACT_OUT_FROM_INTERNAL() -> () {
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
     lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountOut = calldataload(0x24)
     amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)

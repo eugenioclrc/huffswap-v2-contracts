@@ -37,6 +37,10 @@ contract HuffStaticTest is VaultEquivalence {
     uint256 constant FUNCTIONS = 19;
     uint256 constant FIRST_EXACT_OUT = 14;
     uint256 constant AFTER_LAST_EXACT_OUT = 18;
+    /// Functions 6..17 take a deadline, checked before the lock (the ensure modifier): with bad args (deadline 0)
+    /// they revert Expired() before reaching the TSTORE.
+    uint256 constant FIRST_DEADLINE = 6;
+    uint256 constant AFTER_LAST_DEADLINE = 18;
     /// Functions 0..3 (transfer, transferFrom, approve, setOperator) have no lock, so no TSTORE: in a static
     /// frame they halt at their SSTORE or LOG, and a check that fails before it reverts with its custom error.
     uint256 constant LEDGER_ONLY = 4;
@@ -145,6 +149,12 @@ contract HuffStaticTest is VaultEquivalence {
         assertEq(retH, retS, string.concat(tag, ": returndata differs"));
         assertFalse(okS, string.concat(tag, ": reference did not halt"));
         if (i < LEDGER_ONLY && !good) return; // InvalidReceiver(), InsufficientPermission() or the decoder's revert
+        if (!good && i >= FIRST_DEADLINE && i < AFTER_LAST_DEADLINE) {
+            assertEq(
+                retS, abi.encodeWithSelector(HuffSwapVault.Expired.selector), string.concat(tag, ": not Expired()")
+            );
+            return;
+        }
         assertEq(retS.length, 0, string.concat(tag, ": reference returned data"));
     }
 
@@ -173,20 +183,23 @@ contract HuffStaticTest is VaultEquivalence {
     /// Lock held (inside a token hook of deposit) and the hook calls in a static frame: the guarded functions
     /// revert Reentrancy() before reaching the TSTORE, not with a halt. The ledger-only ones are not guarded and
     /// fail the same way on both (the hook, as msg.sender, has no balance or permission, or the SSTORE halts).
-    function _viaPull(HuffSwapVault v, uint256 i) internal returns (bool reentered, bool ok, bytes memory err) {
+    function _viaPull(HuffSwapVault v, uint256 i, bool good)
+        internal
+        returns (bool reentered, bool ok, bytes memory err)
+    {
         StaticReentrantToken rt = new StaticReentrantToken();
         rt.initialize("R", "R", 18);
         deal(address(rt), address(this), 10);
         rt.approve(address(v), type(uint256).max);
-        rt.arm(address(v), _calldata(i, true));
+        rt.arm(address(v), _calldata(i, good));
         v.deposit(address(rt), 10);
         return (rt.reentered(), rt.reentrySucceeded(), rt.reentryError());
     }
 
     function test_staticcallFromHookWhileLocked() public {
         for (uint256 i; i < FUNCTIONS; i++) {
-            (bool rS, bool okS, bytes memory eS) = _viaPull(sol, i);
-            (bool rH, bool okH, bytes memory eH) = _viaPull(huff, i);
+            (bool rS, bool okS, bytes memory eS) = _viaPull(sol, i, true);
+            (bool rH, bool okH, bytes memory eH) = _viaPull(huff, i, true);
             string memory tag = _name(i);
             assertTrue(rS && rH, string.concat(tag, ": hook ran"));
             assertFalse(okS, string.concat(tag, ": reference succeeded in a static frame"));
@@ -197,6 +210,50 @@ contract HuffStaticTest is VaultEquivalence {
             } else {
                 assertEq(bytes4(eH), VaultLedger.Reentrancy.selector, string.concat(tag, ": not Reentrancy()"));
             }
+        }
+    }
+
+    /// Lock held and the call expired: the deadline is checked before the lock, so Expired(), not Reentrancy().
+    function test_expiredFromHookWhileLocked() public {
+        for (uint256 i = FIRST_DEADLINE; i < AFTER_LAST_DEADLINE; i++) {
+            (, bool okS, bytes memory eS) = _viaPull(sol, i, false);
+            (, bool okH, bytes memory eH) = _viaPull(huff, i, false);
+            string memory tag = _name(i);
+            assertFalse(okS || okH, string.concat(tag, ": succeeded"));
+            assertEq(eH, eS, string.concat(tag, ": revert data differs"));
+            assertEq(eS, abi.encodeWithSelector(HuffSwapVault.Expired.selector), string.concat(tag, ": not Expired()"));
+        }
+    }
+
+    /// Valid deadline and a check after the lock that fails (unsorted tokens, a one-element path): the lock's
+    /// TSTORE comes first, so in a static frame both vaults halt with no data; outside one, both revert with
+    /// that check's error.
+    function test_staticcallHaltsBeforeTheChecksAfterTheLock() public {
+        address[] memory one = new address[](1);
+        one[0] = lo;
+        uint256 ts = block.timestamp;
+        uint256 max = type(uint256).max;
+        bytes[] memory c = new bytes[](12);
+        c[0] = abi.encodeCall(IVault.addLiquidity, (hi, lo, 1e18, 1e18, 0, 0, ts));
+        c[1] = abi.encodeCall(IVault.addLiquidityInternal, (hi, lo, 1e18, 1e18, 0, 0, ts));
+        c[2] = abi.encodeCall(IVault.removeLiquidity, (hi, lo, 1e18, 0, 0, ts));
+        c[3] = abi.encodeCall(IVault.removeLiquidityInternal, (hi, lo, 1e18, 0, 0, ts));
+        c[4] = abi.encodeCall(IVault.swapInternal, (one, 1e18, 0, ts));
+        c[5] = abi.encodeCall(IVault.swapExactIn, (one, 1e18, 0, other, ts));
+        c[6] = abi.encodeCall(IVault.swapToInternal, (one, 1e18, 0, ts));
+        c[7] = abi.encodeCall(IVault.swapFromInternal, (one, 1e18, 0, other, ts));
+        c[8] = abi.encodeCall(IVault.swapExactOut, (one, 1e18, max, other, ts));
+        c[9] = abi.encodeCall(IVault.swapExactOutInternal, (one, 1e18, max, ts));
+        c[10] = abi.encodeCall(IVault.swapExactOutToInternal, (one, 1e18, max, ts));
+        c[11] = abi.encodeCall(IVault.swapExactOutFromInternal, (one, 1e18, max, other, ts));
+        for (uint256 i; i < c.length; i++) {
+            string memory tag = _name(i + FIRST_DEADLINE);
+            (bool okS, bytes memory retS) = _static(sol, c[i]);
+            (bool okH, bytes memory retH) = _static(huff, c[i]);
+            assertFalse(okS || okH, string.concat(tag, ": did not halt"));
+            assertEq(retS.length + retH.length, 0, string.concat(tag, ": returned data in a static frame"));
+            bytes4 want = i < 4 ? HuffSwapVault.UnsortedTokens.selector : HuffSwapVault.InvalidPath.selector;
+            assertEq(bytes4(_same(address(this), c[i])), want, string.concat(tag, ": wrong error outside"));
         }
     }
 }

@@ -61,8 +61,8 @@ const BURN_EVENT
 const MINIMUM_LIQUIDITY
 
 // Memory.
-//   0x00..0x7f  scratch: slot and poolId hashes, token call buffers (solady's transferFrom layout reaches
-//               0x7f), event data (Sync 0x00..0x3f, Mint/Burn 0x00..0x5f) and return data.
+//   0x00..0x7f  scratch: slot and poolId hashes, token call buffers (the transferFrom calldata reaches
+//               0x7f) and the Sync data (0x00..0x3f). Mint, Burn and the return data come from the frame.
 //   0x80..0x17f per-call frame, the Huff counterpart of the reference's `Pool memory p` and its locals:
 //     0x80  poolId             written by _LOAD_POOL
 //     0xa0  reserve0           written by _LOAD_POOL, never updated: it stays the pool as it was before the
@@ -71,12 +71,13 @@ const MINIMUM_LIQUIDITY
 //     0x100 totalSupply        written by _LOAD_POOL; _MINT_FIRST sets it to MINIMUM_LIQUIDITY
 //     0x120 amount0            _OPTIMAL / _PULL_PAIRED / _REPAIR on add, _REMOVE_AMOUNTS on remove
 //     0x140 amount1            (same)
-//     0x160 shares             the shares a mint credits to the caller (_MINT_FIRST / _MINT_NEXT)
+//     0x160 shares             the shares a mint credits to the caller (_MINT_FIRST / _MINT_NEXT), or a burn
+//                                takes (_BURN); with 0x120 / 0x140, the Mint / Burn data and the return data
 // Storage (layout in template.huff): the pool word at slot poolId, the oracles at poolId + 1 / poolId + 2,
 // totalSupply[LP id] at LP id + 3, and the balances (through _CREDIT / _DEBIT).
 //
-// The frame is read once and trusted across the token calls of addLiquidity: the reference re-reads
-// totalSupply after its pulls, but every function that writes a pool or a supply holds or checks the lock
+// The frame is read once and trusted across the token calls of addLiquidity, as the reference reads totalSupply
+// once (its `supply`): every function that writes a pool or a supply holds or checks the lock
 // (LOCK / CHECK_UNLOCKED), so a token re-entering the vault cannot change them in between.
 //
 // Invariants (numbered as in template.huff). The unchecked divisions below rely on 4, live reserves:
@@ -101,21 +102,21 @@ const MINIMUM_LIQUIDITY
 /// uint256 shares), selector 0x7ae06e58.
 /// Pays both tokens from the caller's wallet and credits the shares to the caller's internal balance.
 /// Calldata words: 0x04 token0, 0x24 token1, 0x44 desired0, 0x64 desired1, 0x84 min0, 0xa4 min1, 0xc4 deadline.
-/// Checks in the reference's order: the ABI decoder (empty revert), Reentrancy() = 0xab143c06 (LOCK),
-/// Expired() = 0x203d82d8, then _add. The return data is the Mint event data that _FINISH_ADD left at
-/// 0x00..0x5f (UNLOCK only touches transient storage).
+/// Checks in the reference's order: the ABI decoder (empty revert), Expired() = 0x203d82d8 (the ensure modifier,
+/// listed before nonReentrant), Reentrancy() = 0xab143c06 (LOCK), then _add. The return data is the frame's amount0,
+/// amount1 and shares (0x120..0x17f), also the Mint data (UNLOCK only touches transient storage).
 fn ADD_LIQUIDITY() -> () {
     token0 = calldataload(0x04)
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
-    LOCK()
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
+    LOCK()
     _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
     _PULL_PAIRED(token0, token1)
     _FINISH_ADD()
     UNLOCK()
-    return(0x00, 0x60)
+    return(0x120, 0x60)
 }
 
 /// addLiquidityInternal, selector 0x99003b24: addLiquidity's arguments, calldata, checks and return data, but the
@@ -126,14 +127,14 @@ fn ADD_LIQUIDITY_INTERNAL() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
     _DEBIT(caller(), token0, mload(0x120))
     _DEBIT(caller(), token1, mload(0x140))
     _FINISH_ADD()
-    return(0x00, 0x60)
+    return(0x120, 0x60)
 }
 
 /// removeLiquidity(address token0, address token1, uint256 shares, uint256 amount0Min, uint256 amount1Min,
@@ -147,8 +148,8 @@ fn REMOVE_LIQUIDITY() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
-    LOCK()
     REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
+    LOCK()
     _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
     ERC20_TRANSFER(token0, caller(), mload(0x120))
     ERC20_TRANSFER(token1, caller(), mload(0x140))
@@ -164,9 +165,9 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
     _CREDIT(caller(), token0, mload(0x120))
     _CREDIT(caller(), token1, mload(0x140))
@@ -214,7 +215,7 @@ fn _OPTIMAL(desired0, desired1, out) -> () {
 /// returns what actually arrived capped at the amount asked (a fee-on-transfer token delivers less) and can
 /// revert TransferFromFailed() = 0x7939f424, BalanceReadFailed() = 0x90156b69, InsufficientInputAmount()
 /// = 0x098fb561 (nothing arrived) or Panic(0x11). Stores the received amounts back at 0x120 / 0x140 and
-/// re-pairs them with _REPAIR unless nothing was lost or this is the first mint (supply 0).
+/// re-pairs them with _REPAIR unless nothing was lost.
 fn _PULL_PAIRED(token0, token1) -> () {
     amount0 = mload(0x120)
     amount1 = mload(0x140)
@@ -222,12 +223,13 @@ fn _PULL_PAIRED(token0, token1) -> () {
     received1 = _PULL(token1, amount1)
     mstore(0x120, received0)
     mstore(0x140, received1)
-    skip = or(iszero(mload(0x100)), and(eq(received0, amount0), eq(received1, amount1)))
+    skip = and(eq(received0, amount0), eq(received1, amount1))
     REPAIR_UNLESS(skip)
 }
 
-/// _pullPaired, second half (from REPAIR_UNLESS, so supply != 0): pairs the received amounts at the pool's
-/// price before this add (_OPTIMAL over the frame), applies the mins again to the paired amounts
+/// _pullPaired, second half (from REPAIR_UNLESS, so some side arrived short): pairs the received amounts at the
+/// pool's price before this add (_OPTIMAL over the frame; on a first mint, supply 0, it keeps both as they
+/// are and both rests are 0), applies the mins again to the paired amounts
 /// (InsufficientAmount0/1), leaves them at 0x120 / 0x140 and credits the unpaired rest of each side to the
 /// caller's internal balance, token0 first, skipping a zero rest like _creditExcess.
 fn _REPAIR() -> () {
@@ -254,17 +256,15 @@ fn _CREDIT_EXCESS(excess, token) -> () {
 
 /// Second half of _add, once the amounts at 0x120 / 0x140 are paid: mints the shares, moves the reserves to
 /// reserve + amount (_UPDATE_POOL: Overflow() above type(uint112).max, TWAP, Sync) and emits
-/// Mint(id, msg.sender, amount0, amount1, shares). The Mint data at 0x00..0x5f doubles as the return data.
+/// Mint(id, msg.sender, amount0, amount1, shares). The Mint data is the frame's 0x120..0x17f, which the entry
+/// points also return.
 fn _FINISH_ADD() -> () {
     _MINT_SHARES()
     amount0 = mload(0x120)
     amount1 = mload(0x140)
     // reserves and amounts are uint112: the sums cannot wrap
     _UPDATE_POOL(add(mload(0xa0), amount0), add(mload(0xc0), amount1))
-    mstore(0x00, amount0)
-    mstore(0x20, amount1)
-    mstore(0x40, mload(0x160))
-    log3(0x00, 0x60, MINT_EVENT, mload(0x80), caller())
+    log3(0x120, 0x60, MINT_EVENT, mload(0x80), caller())
 }
 
 /// _mintShares: the V2 share formula for the amounts at 0x120 / 0x140, then the supply, the credit to the
@@ -366,18 +366,15 @@ fn _BURN(id, shares) -> () {
     amount0 = mload(0x120)
     amount1 = mload(0x140)
     _UPDATE_POOL(sub(mload(0xa0), amount0), sub(mload(0xc0), amount1))
-    mstore(0x00, amount0)
-    mstore(0x20, amount1)
-    mstore(0x40, shares)
-    log3(0x00, 0x60, BURN_EVENT, id, caller())
+    // the Burn data is the frame's 0x120..0x17f
+    mstore(0x160, shares)
+    log3(0x120, 0x60, BURN_EVENT, id, caller())
 }
 
-/// Returns (amount0, amount1) from the frame: the payout (token call buffers, balance slot hashes) has
-/// overwritten the Burn data that _BURN left at 0x00..0x3f.
+/// Returns (amount0, amount1) straight from the frame: the payout (token call buffers, balance slot hashes)
+/// writes only scratch.
 fn _RETURN_AMOUNTS() -> () {
-    mstore(0x00, mload(0x120))
-    mstore(0x20, mload(0x140))
-    return(0x00, 0x40)
+    return(0x120, 0x40)
 }
 
 // ---------------------------------------------------------------------------------------------------------

@@ -344,6 +344,31 @@ contract LiquidityTest is Test {
         assertEq(fot.balanceOf(address(vault)), 99e18);
     }
 
+    /// A first mint that loses some of one side to a fee applies the mins to what arrived (99e18 of the taxed side).
+    function test_walletAddFeeOnTransferFirstMintAppliesMins() public {
+        FeeOnTransferToken fot = new FeeOnTransferToken();
+        fot.initialize("F", "F", 18);
+        (address x, address y) = address(fot) < address(t1) ? (address(fot), address(t1)) : (address(t1), address(fot));
+        bool fotIs0 = x == address(fot);
+        deal(address(fot), alice, 100e18);
+        deal(address(t1), alice, 100e18);
+        vm.startPrank(alice);
+        fot.approve(address(vault), type(uint256).max);
+        t1.approve(address(vault), type(uint256).max);
+        vm.expectRevert(
+            fotIs0 ? HuffSwapVault.InsufficientAmount0.selector : HuffSwapVault.InsufficientAmount1.selector
+        );
+        vault.addLiquidity(x, y, 100e18, 100e18, 100e18, 100e18, block.timestamp);
+        (uint256 a0, uint256 a1,) =
+            vault.addLiquidity(x, y, 100e18, 100e18, fotIs0 ? 99e18 : 100e18, fotIs0 ? 100e18 : 99e18, block.timestamp);
+        vm.stopPrank();
+        assertEq(fotIs0 ? a0 : a1, 99e18);
+        assertEq(fotIs0 ? a1 : a0, 100e18);
+        // nothing unpaired on a first mint
+        assertEq(vault.balanceOf(alice, uint256(uint160(address(fot)))), 0);
+        assertEq(vault.balanceOf(alice, _id(t1)), 0);
+    }
+
     function test_walletAddFeeOnTransferSecondAddUsesReceived() public {
         FeeOnTransferToken fot = new FeeOnTransferToken();
         fot.initialize("F", "F", 18);

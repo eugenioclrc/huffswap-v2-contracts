@@ -14,7 +14,7 @@
 // CHECK_UNLOCKED, constants and event topics), Ledger.balls (_PULL, _CREDIT, _DEBIT) and src/libraries (REQUIRE,
 // LOCK / UNLOCK, ERC20_TRANSFER).
 // Shared with SwapOut.balls, the exact-output swaps (declared there as externs): _DECODE_PATH,
-// _CHECK_DEADLINE_AND_PATH, _CHECK_TO, _POOL_ID, _SWAP_UPDATE, _EMIT_SWAP and _FINISH.
+// _CHECK_PATH, _CHECK_TO, _POOL_ID, _SWAP_UPDATE, _EMIT_SWAP and _FINISH.
 //
 // How the hop loop plugs in. BALLS has no loops, so the loop over the path is the hand-written macro HOPS in
 // template.huff, called by _ROUTE. It calls back into this file by name:
@@ -53,8 +53,8 @@
 //      above 2^64 - 1, path elements past the end of calldata; for swapInternal also a call with value (the
 //      dispatcher in src/Vault.huff sends swapInternal here without the callvalue check the other selectors
 //      get, so nonpayable is tested here, together with the decoder: both revert with empty data)
-//   2. Reentrancy() = 0xab143c06, the nonReentrant modifier
-//   3. Expired() = 0x203d82d8, then InvalidPath() = 0x20db8267
+//   2. Expired() = 0x203d82d8, the ensure modifier (listed before nonReentrant)
+//   3. Reentrancy() = 0xab143c06, the nonReentrant modifier, then InvalidPath() = 0x20db8267
 //   4. InvalidReceiver() = 0x1e4ec46b (swapExactIn, swapFromInternal)
 //   5. path[0] with dirty upper bits, empty revert
 //   6. the input side: _DEBIT's InsufficientBalance() = 0xf4d678b8, or _PULL's BalanceReadFailed() =
@@ -123,12 +123,10 @@ fn _DECODE_PATH(firstPos, bad) -> (lastPos) {
     lastPos = add(firstPos, shl(0x05, sub(count, 0x01)))
 }
 
-/// The first two lines of every swap in the reference: the deadline, then the path length.
-/// Expired() = 0x203d82d8 when block.timestamp > deadline. InvalidPath() = 0x20db8267 when the path has fewer
-/// than two elements, i.e. lastPos <= firstPos (one element gives lastPos == firstPos, none gives
-/// lastPos < firstPos, see _DECODE_PATH).
-fn _CHECK_DEADLINE_AND_PATH(deadline, firstPos, lastPos) -> () {
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), deadline)))
+/// The first line of every swap in the reference (the deadline is checked before the lock, by the entry points):
+/// InvalidPath() = 0x20db8267 when the path has fewer than two elements, i.e. lastPos <= firstPos (one element
+/// gives lastPos == firstPos, none gives lastPos < firstPos, see _DECODE_PATH).
+fn _CHECK_PATH(firstPos, lastPos) -> () {
     REQUIRE<__FUNC_SIG(InvalidPath)>(gt(lastPos, firstPos))
 }
 
@@ -303,9 +301,10 @@ fn SWAP_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     // the dispatcher skips the callvalue check for swapInternal: nonpayable is tested here, with the decoder
     lastPos = _DECODE_PATH(firstPos, or(callvalue(), lt(calldatasize(), 0x84)))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED), so there is nothing to clear
     CHECK_UNLOCKED()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     amountIn = calldataload(0x24)
     _DEBIT(caller(), LOAD_ADDRESS(firstPos), amountIn)
     amountOut = _ROUTE(firstPos, amountIn, lastPos)
@@ -323,8 +322,9 @@ fn SWAP_INTERNAL() -> () {
 fn SWAP_TO_INTERNAL() -> () {
     firstPos = add(calldataload(0x04), 0x24)
     lastPos = _DECODE_PATH(firstPos, lt(calldatasize(), 0x84))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x64), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     received = _PULL(LOAD_ADDRESS(firstPos), calldataload(0x24))
     amountOut = _ROUTE(firstPos, received, lastPos)
     // the last element was checked by the last hop
@@ -341,8 +341,9 @@ fn SWAP_EXACT_IN() -> () {
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
     lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     received = _PULL(LOAD_ADDRESS(firstPos), calldataload(0x24))
     amountOut = _ROUTE(firstPos, received, lastPos)
@@ -360,8 +361,9 @@ fn SWAP_FROM_INTERNAL() -> () {
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
     lastPos = _DECODE_PATH(firstPos, or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
     LOCK()
-    _CHECK_DEADLINE_AND_PATH(calldataload(0x84), firstPos, lastPos)
+    _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountIn = calldataload(0x24)
     _DEBIT(caller(), LOAD_ADDRESS(firstPos), amountIn)

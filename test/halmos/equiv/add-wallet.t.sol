@@ -122,7 +122,8 @@ abstract contract AddWalletLemmas {
 ///   balModes0/1    caller A, pool P01, balanceOf of T0 (resp. T1) in every BAL_* mode, any second word and
 ///                  threshold (BAL_REVERT_ABOVE: the read before and after the pull can differ)
 ///   flowsExtra0/1  caller A, pool P01, T0 (resp. T1) with fee 0 and any extra inflow: received capped at amount
-///   flowsFirst0/1  caller A, pool P01 with supply 0, T0 (resp. T1) with any fee and extra: no re-pairing
+///   flowsFirst0/1  caller A, pool P01 with supply 0, T0 (resp. T1) with any fee and extra: a short side re-pairs
+///                  at any ratio, the mins apply to it, no excess
 ///   flowsNext0/1   caller A, pool P01 with supply != 0, T0 (resp. T1) with any fee and extra: re-pairing, the
 ///                  mins re-checked on the paired amounts, the excess credited
 ///   flowsBoth      caller A, pool P01 with supply != 0, both tokens with any fee and extra
@@ -554,7 +555,8 @@ contract EquivAddWalletTest is VaultEquivBase, AddWalletLemmas {
 
     /// Flows of token t (the other token stays standard), pool P01, caller A, split at the re-pair boundary:
     ///   kind 0 (extra): fee 0, any extra inflow: received >= amount, capped at amount, nothing re-pairs
-    ///   kind 1 (first): any fee and extra, P01 has supply 0: a first mint never re-pairs
+    ///   kind 1 (first): any fee and extra, P01 has supply 0: a short side re-pairs at any ratio, mins on it, no
+///                   excess
     ///   kind 2 (next):  any fee and extra, P01 has supply != 0: re-pairing, mins on the paired amounts, excess
     function _flows(uint256 t, uint256 kind, AddArgs memory a) internal {
         _initState();

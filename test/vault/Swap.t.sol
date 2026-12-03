@@ -923,14 +923,15 @@ contract SwapTest is Test {
         uint256 snap = vm.snapshot();
         for (uint256 outer; outer < 2; outer++) {
             for (uint256 i; i < calls.length + 1; i++) {
-                // the last case is an expired swapExactOutInternal: the lock fires before the deadline check
+                // the last case is an expired swapExactOutInternal: the deadline is checked before the lock
                 bytes memory data =
                     i < calls.length ? calls[i] : abi.encodeCall(vault.swapExactOutInternal, (_path(t, b), 1, max, 0));
                 rt.arm(address(vault), data);
                 _swapExactOutAsAlice(rt, outer == 1);
                 assertTrue(rt.reentered());
                 assertFalse(rt.reentrySucceeded());
-                assertEq(bytes4(rt.reentryError()), VaultLedger.Reentrancy.selector);
+                bytes4 want = i < calls.length ? VaultLedger.Reentrancy.selector : HuffSwapVault.Expired.selector;
+                assertEq(bytes4(rt.reentryError()), want);
                 vm.revertTo(snap);
                 snap = vm.snapshot();
             }

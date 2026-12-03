@@ -58,6 +58,13 @@ contract HuffSwapVault is VaultLedger {
         WETH = weth;
     }
 
+    /// @dev Listed before nonReentrant: an expired call reverts Expired() before the lock is read or written, so it
+    ///      also reverts Expired() inside a locked call or a static call.
+    modifier ensure(uint256 deadline) {
+        if (block.timestamp > deadline) revert Expired();
+        _;
+    }
+
     mapping(bytes32 poolId => Pool) public pools;
     mapping(bytes32 poolId => Oracle) public oracles;
 
@@ -90,8 +97,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amount0Min,
         uint256 amount1Min,
         uint256 deadline
-    ) external nonReentrant returns (uint256, uint256, uint256) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256, uint256, uint256) {
         return _add(token0, token1, amount0Desired, amount1Desired, amount0Min, amount1Min, true);
     }
 
@@ -104,8 +110,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amount0Min,
         uint256 amount1Min,
         uint256 deadline
-    ) external nonReentrant returns (uint256, uint256, uint256) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256, uint256, uint256) {
         return _add(token0, token1, amount0Desired, amount1Desired, amount0Min, amount1Min, false);
     }
 
@@ -124,16 +129,19 @@ contract HuffSwapVault is VaultLedger {
         if (desired0 > type(uint112).max || desired1 > type(uint112).max) revert Overflow();
         bytes32 id = _sortedPoolId(token0, token1);
         Pool memory p = pools[id];
-        (amount0, amount1) = _optimalAmounts(id, p, desired0, desired1);
+        // read once: the lock is held across the token calls, and the ledger-only functions a token hook can run do
+        // not change a supply
+        uint256 supply = totalSupply[uint256(id)];
+        (amount0, amount1) = _optimalAmounts(supply, p, desired0, desired1);
         if (amount0 < min0) revert InsufficientAmount0();
         if (amount1 < min1) revert InsufficientAmount1();
         if (fromWallet) {
-            (amount0, amount1) = _pullPaired(id, p, token0, token1, amount0, amount1, min0, min1);
+            (amount0, amount1) = _pullPaired(supply, p, token0, token1, amount0, amount1, min0, min1);
         } else {
             _debit(msg.sender, _tokenId(token0), amount0);
             _debit(msg.sender, _tokenId(token1), amount1);
         }
-        shares = _mintShares(id, p, amount0, amount1);
+        shares = _mintShares(id, p, supply, amount0, amount1);
         _update(id, p, uint256(p.reserve0) + amount0, uint256(p.reserve1) + amount1);
         emit Mint(id, msg.sender, amount0, amount1, shares);
     }
@@ -141,7 +149,7 @@ contract HuffSwapVault is VaultLedger {
     /// @dev Pulls both tokens, then pairs what was received (a fee-on-transfer side shrinks) and credits the
     ///      unpaired rest of the other side to the caller's internal balance. The mins apply to the paired amounts.
     function _pullPaired(
-        bytes32 id,
+        uint256 supply,
         Pool memory p,
         address token0,
         address token1,
@@ -152,11 +160,12 @@ contract HuffSwapVault is VaultLedger {
     ) private returns (uint256 paired0, uint256 paired1) {
         uint256 received0 = _pull(token0, amount0);
         uint256 received1 = _pull(token1, amount1);
-        // nothing lost to a fee (the amounts are already paired), or a first mint: nothing to re-pair
-        if ((received0 == amount0 && received1 == amount1) || totalSupply[uint256(id)] == 0) {
+        // nothing lost to a fee: the amounts are already paired. A first mint that lost some goes on: the pairing keeps
+        // what arrived (any ratio), the mins apply to it and there is no excess
+        if (received0 == amount0 && received1 == amount1) {
             return (received0, received1);
         }
-        (paired0, paired1) = _optimalAmounts(id, p, received0, received1);
+        (paired0, paired1) = _optimalAmounts(supply, p, received0, received1);
         if (paired0 < min0) revert InsufficientAmount0();
         if (paired1 < min1) revert InsufficientAmount1();
         _creditExcess(token0, received0 - paired0);
@@ -170,35 +179,45 @@ contract HuffSwapVault is VaultLedger {
         emit Transfer(msg.sender, address(0), msg.sender, tokenId, excess);
     }
 
-    /// @dev Router V2 `_addLiquidity`: optimal amounts, rounded down.
-    function _optimalAmounts(bytes32 id, Pool memory p, uint256 desired0, uint256 desired1)
+    /// @dev Router V2 `_addLiquidity`: optimal amounts, rounded down. Unchecked: the desired amounts are uint112
+    ///      (checked in _add, and _pull returns no more than asked), and so are the reserves, so each product is
+    ///      below 2^224; a supply != 0 means both reserves are != 0.
+    function _optimalAmounts(uint256 supply, Pool memory p, uint256 desired0, uint256 desired1)
         private
-        view
+        pure
         returns (uint256 amount0, uint256 amount1)
     {
-        if (totalSupply[uint256(id)] == 0) return (desired0, desired1);
-        uint256 amount1Optimal = desired0 * p.reserve1 / p.reserve0;
-        if (amount1Optimal <= desired1) return (desired0, amount1Optimal);
-        return (desired1 * p.reserve0 / p.reserve1, desired1);
+        if (supply == 0) return (desired0, desired1);
+        unchecked {
+            uint256 amount1Optimal = desired0 * p.reserve1 / p.reserve0;
+            if (amount1Optimal <= desired1) return (desired0, amount1Optimal);
+            return (desired1 * p.reserve0 / p.reserve1, desired1);
+        }
     }
 
     /// @dev V2 share formula for the amounts the pool is about to hold. The first mint also locks
     ///      MINIMUM_LIQUIDITY on address(0). Credits the shares to msg.sender.
-    function _mintShares(bytes32 id, Pool memory p, uint256 amount0, uint256 amount1) private returns (uint256 shares) {
-        uint256 supply = totalSupply[uint256(id)];
+    function _mintShares(bytes32 id, Pool memory p, uint256 supply, uint256 amount0, uint256 amount1)
+        private
+        returns (uint256 shares)
+    {
         if (supply == 0) {
             if (uint256(id) <= type(uint160).max) revert PoolIdCollision();
-            shares = FixedPointMathLib.sqrt(amount0 * amount1);
+            // both amounts are uint112 (see _optimalAmounts): the product is below 2^224
+            unchecked {
+                shares = FixedPointMathLib.sqrt(amount0 * amount1);
+            }
             if (shares <= MINIMUM_LIQUIDITY) revert InsufficientLiquidityMinted();
             shares -= MINIMUM_LIQUIDITY;
-            totalSupply[uint256(id)] = MINIMUM_LIQUIDITY;
+            // the supply the shares add to: one write below, MINIMUM_LIQUIDITY + shares
+            supply = MINIMUM_LIQUIDITY;
             _credit(address(0), uint256(id), MINIMUM_LIQUIDITY);
             emit Transfer(msg.sender, address(0), address(0), uint256(id), MINIMUM_LIQUIDITY);
         } else {
             shares = FixedPointMathLib.min(amount0 * supply / p.reserve0, amount1 * supply / p.reserve1);
             if (shares == 0) revert InsufficientLiquidityMinted();
         }
-        totalSupply[uint256(id)] += shares;
+        totalSupply[uint256(id)] = supply + shares;
         _credit(msg.sender, uint256(id), shares);
         emit Transfer(msg.sender, address(0), msg.sender, uint256(id), shares);
     }
@@ -211,8 +230,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amount0Min,
         uint256 amount1Min,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amount0, uint256 amount1) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256 amount0, uint256 amount1) {
         (amount0, amount1) = _remove(token0, token1, shares, amount0Min, amount1Min);
         SafeTransferLib.safeTransfer(token0, msg.sender, amount0);
         SafeTransferLib.safeTransfer(token1, msg.sender, amount1);
@@ -226,8 +244,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amount0Min,
         uint256 amount1Min,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amount0, uint256 amount1) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256 amount0, uint256 amount1) {
         (amount0, amount1) = _remove(token0, token1, shares, amount0Min, amount1Min);
         _credit(msg.sender, _tokenId(token0), amount0);
         _credit(msg.sender, _tokenId(token1), amount1);
@@ -259,10 +276,10 @@ contract HuffSwapVault is VaultLedger {
     /// @notice Multi-hop exact-in swap paid from and credited to the caller's internal balances.
     function swapInternal(address[] calldata path, uint256 amountIn, uint256 amountOutMin, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountOut)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         _debit(msg.sender, _tokenId(path[0]), amountIn);
         amountOut = _route(path, amountIn, amountOutMin);
@@ -272,10 +289,10 @@ contract HuffSwapVault is VaultLedger {
     /// @notice Multi-hop exact-in swap: pulls path[0] (the received amount is what is swapped), pushes the output to `to`.
     function swapExactIn(address[] calldata path, uint256 amountIn, uint256 amountOutMin, address to, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountOut)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         if (to == address(this)) revert InvalidReceiver();
         amountOut = _route(path, _pull(path[0], amountIn), amountOutMin);
@@ -285,10 +302,10 @@ contract HuffSwapVault is VaultLedger {
     /// @notice Multi-hop exact-in swap: pulls path[0] from the wallet, credits the output to the caller's internal balance.
     function swapToInternal(address[] calldata path, uint256 amountIn, uint256 amountOutMin, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountOut)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         amountOut = _route(path, _pull(path[0], amountIn), amountOutMin);
         _credit(msg.sender, _tokenId(path[path.length - 1]), amountOut);
@@ -301,8 +318,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amountOutMin,
         address to,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amountOut) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256 amountOut) {
         if (path.length < 2) revert InvalidPath();
         if (to == address(this)) revert InvalidReceiver();
         _debit(msg.sender, _tokenId(path[0]), amountIn);
@@ -332,16 +348,20 @@ contract HuffSwapVault is VaultLedger {
             zeroForOne ? (uint256(p.reserve0), uint256(p.reserve1)) : (uint256(p.reserve1), uint256(p.reserve0));
         if (reserveIn == 0 || reserveOut == 0) revert InsufficientLiquidity();
 
-        uint256 amountInWithFee = amountIn * 997;
-        amountOut = amountInWithFee * reserveOut / (reserveIn * 1000 + amountInWithFee);
-        if (amountOut == 0) revert InsufficientOutputAmount();
+        // unchecked: amountIn and both reserves are uint112, so the numerator is below 2^234; the denominator is
+        // != 0 (reserveIn != 0) and above amountInWithFee * reserveOut / reserveOut, so amountOut < reserveOut
+        unchecked {
+            uint256 amountInWithFee = amountIn * 997;
+            amountOut = amountInWithFee * reserveOut / (reserveIn * 1000 + amountInWithFee);
+            if (amountOut == 0) revert InsufficientOutputAmount();
 
-        if (zeroForOne) {
-            _update(id, p, reserveIn + amountIn, reserveOut - amountOut);
-            emit Swap(id, msg.sender, amountIn, 0, 0, amountOut);
-        } else {
-            _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
-            emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
+            if (zeroForOne) {
+                _update(id, p, reserveIn + amountIn, reserveOut - amountOut);
+                emit Swap(id, msg.sender, amountIn, 0, 0, amountOut);
+            } else {
+                _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
+                emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
+            }
         }
     }
 
@@ -352,10 +372,10 @@ contract HuffSwapVault is VaultLedger {
     ///         known then. Returns the amount pulled.
     function swapExactOut(address[] calldata path, uint256 amountOut, uint256 amountInMax, address to, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountIn)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         if (to == address(this)) revert InvalidReceiver();
         amountIn = _routeOut(path, amountOut, amountInMax);
@@ -367,10 +387,10 @@ contract HuffSwapVault is VaultLedger {
     ///         reverse path order. Returns the amount debited.
     function swapExactOutInternal(address[] calldata path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountIn)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         amountIn = _routeOut(path, amountOut, amountInMax);
         _debit(msg.sender, _tokenId(path[0]), amountIn);
@@ -382,10 +402,10 @@ contract HuffSwapVault is VaultLedger {
     ///         amount pulled.
     function swapExactOutToInternal(address[] calldata path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
         external
+        ensure(deadline)
         nonReentrant
         returns (uint256 amountIn)
     {
-        if (block.timestamp > deadline) revert Expired();
         if (path.length < 2) revert InvalidPath();
         amountIn = _routeOut(path, amountOut, amountInMax);
         _pullExact(path[0], amountIn);
@@ -400,8 +420,7 @@ contract HuffSwapVault is VaultLedger {
         uint256 amountInMax,
         address to,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amountIn) {
-        if (block.timestamp > deadline) revert Expired();
+    ) external ensure(deadline) nonReentrant returns (uint256 amountIn) {
         if (path.length < 2) revert InvalidPath();
         if (to == address(this)) revert InvalidReceiver();
         amountIn = _routeOut(path, amountOut, amountInMax);
@@ -433,14 +452,18 @@ contract HuffSwapVault is VaultLedger {
             zeroForOne ? (uint256(p.reserve0), uint256(p.reserve1)) : (uint256(p.reserve1), uint256(p.reserve0));
         if (reserveIn == 0 || amountOut >= reserveOut) revert InsufficientLiquidity();
 
-        amountIn = reserveIn * amountOut * 1000 / ((reserveOut - amountOut) * 997) + 1;
+        // unchecked: the numerator is below 2^234 and the denominator >= 997, so amountIn < 2^234 and
+        // reserveIn + amountIn < 2^235 (_update then reverts Overflow() above uint112)
+        unchecked {
+            amountIn = reserveIn * amountOut * 1000 / ((reserveOut - amountOut) * 997) + 1;
 
-        if (zeroForOne) {
-            _update(id, p, reserveIn + amountIn, reserveOut - amountOut);
-            emit Swap(id, msg.sender, amountIn, 0, 0, amountOut);
-        } else {
-            _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
-            emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
+            if (zeroForOne) {
+                _update(id, p, reserveIn + amountIn, reserveOut - amountOut);
+                emit Swap(id, msg.sender, amountIn, 0, 0, amountOut);
+            } else {
+                _update(id, p, reserveOut - amountOut, reserveIn + amountIn);
+                emit Swap(id, msg.sender, 0, amountIn, amountOut, 0);
+            }
         }
     }
 
