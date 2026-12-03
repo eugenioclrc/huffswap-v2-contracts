@@ -290,8 +290,9 @@ and the lemma fuzz tests (35 tests).
   reference returns 0. Ids are only the universe ids, none of which is crafted.
 - **Tokens**: one EquivToken per address serves both vaults. Its token words are saved after the reference call
   and restored before the Huff call, and the effects are compared over the universe token words. Tokens do not
-  re-enter the vault (reentrancy is covered by `test/vault/HuffReentrancy.t.sol`). X has no code: calls to it
-  succeed with empty returndata.
+  re-enter the vault (reentrancy is covered by `test/vault/HuffReentrancy.t.sol` and by the hook token of the
+  equivalence invariant, `test/invariant/VaultEquivalence.t.sol`). X has no code: calls to it succeed with empty
+  returndata.
 - **Environment**: `block.timestamp` is symbolic (64 bits) and the same for both calls. Gas is not modelled, so
   out-of-gas behaviour is not compared. ETH only enters through `_equivValue`.
 - **Skipping R when nothing was written**: `_equiv` takes `svm.snapshotStorage` digests of both vaults before and

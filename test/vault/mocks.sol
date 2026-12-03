@@ -181,3 +181,57 @@ contract ReentrantToken is MockERC20 {
         return super.transferFrom(from, to, amount);
     }
 }
+
+/// A MockERC20 that calls back into the vault moving it. register() names the two vaults once; while armed, every
+/// transfer (a push) and transferFrom (a pull) one of them makes first sends the armed calldata back to that vault, with
+/// `value` wei of this token's ETH, swallows the outcome and records it per vault, then moves the balance. A movement
+/// made while the hook runs does not fire again. Disarmed (arm("", 0)), or moved by anyone else, it is a MockERC20.
+contract HookToken is MockERC20 {
+    bytes32 internal constant REENTRANCY = keccak256(abi.encodeWithSignature("Reentrancy()"));
+
+    address public vault0;
+    address public vault1;
+    bytes public script;
+    uint256 public scriptValue;
+    bool internal firing;
+
+    /// per vault: a hash chain of every fire's (push, success, return or revert data)
+    mapping(address vault => bytes32) public trace;
+    /// per vault: the fires by outcome, [pull ok, pull reverted, push ok, push reverted]
+    mapping(address vault => uint256[4]) internal _fires;
+    /// per vault: the fires that reverted with exactly Reentrancy()
+    mapping(address vault => uint256) public lockedReverts;
+
+    function register(address vault0_, address vault1_) external {
+        require(vault0 == address(0), "registered");
+        (vault0, vault1) = (vault0_, vault1_);
+    }
+
+    function arm(bytes calldata data, uint256 value) external {
+        (script, scriptValue) = (data, value);
+    }
+
+    function fires(address vault) external view returns (uint256[4] memory) {
+        return _fires[vault];
+    }
+
+    function transfer(address to, uint256 amount) public override returns (bool) {
+        _fire(true);
+        return super.transfer(to, amount);
+    }
+
+    function transferFrom(address from, address to, uint256 amount) public override returns (bool) {
+        _fire(false);
+        return super.transferFrom(from, to, amount);
+    }
+
+    function _fire(bool push) internal {
+        if (firing || script.length == 0 || (msg.sender != vault0 && msg.sender != vault1)) return;
+        firing = true;
+        (bool ok, bytes memory ret) = msg.sender.call{value: scriptValue}(script);
+        firing = false;
+        trace[msg.sender] = keccak256(abi.encode(trace[msg.sender], push, ok, ret));
+        _fires[msg.sender][(push ? 2 : 0) + (ok ? 0 : 1)]++;
+        if (!ok && keccak256(ret) == REENTRANCY) lockedReverts[msg.sender]++;
+    }
+}

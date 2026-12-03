@@ -5,15 +5,17 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "../vault/IVault.sol";
-import {FeeOnTransferToken, WETH9, etchWETH} from "../vault/mocks.sol";
+import {FeeOnTransferToken, HookToken, WETH9, etchWETH} from "../vault/mocks.sol";
 import {deployVault} from "../Deploy.sol";
+import {HookScript} from "./HookScript.sol";
 
 /// Performs the SAME random action on the Solidity reference and on the Huff port and records the first
 /// difference in success, return or revert data, or vault logs (the handler never reverts: a mismatch
 /// is only visible through `failure`). Both vaults share the tokens, so every wallet pull is funded twice.
-/// Four tokens: two plain ones, the WETH both vaults wrap into (so depositETH feeds the same ledger and pools as
+/// Four tokens: a hook token that, while armed, calls back into the vault each time a vault moves it (HookScript
+/// scripts the call), a plain one, the WETH both vaults wrap into (so depositETH feeds the same ledger and pools as
 /// any token) and a fee-on-transfer one; pools exist for every pair of them.
-contract EquivalenceHandler is Test {
+contract EquivalenceHandler is HookScript {
     HuffSwapVault public sol;
     HuffSwapVault public huff;
     MockERC20[4] public tokens;
@@ -33,10 +35,15 @@ contract EquivalenceHandler is Test {
                 tokens[i] = MockERC20(WETH9); // already etched, no initialize
                 continue;
             }
-            MockERC20 t = i == 3 ? MockERC20(address(new FeeOnTransferToken())) : new MockERC20();
+            MockERC20 t = i == 0
+                ? MockERC20(address(new HookToken()))
+                : i == 3 ? MockERC20(address(new FeeOnTransferToken())) : new MockERC20();
             t.initialize("T", "T", 18);
             tokens[i] = t;
         }
+        hook = HookToken(address(tokens[0]));
+        hook.register(address(sol), address(huff));
+        vm.deal(address(hook), 100 ether); // a scripted depositETH sends up to 1 ether
         uint256 k;
         for (uint256 i; i < 4; i++) {
             for (uint256 j = i + 1; j < 4; j++) {
@@ -44,8 +51,8 @@ contract EquivalenceHandler is Test {
                 k++;
             }
         }
-        for (uint256 a; a < 3; a++) {
-            vm.startPrank(actors[a]);
+        for (uint256 a; a < 4; a++) {
+            vm.startPrank(a < 3 ? actors[a] : address(hook)); // a scripted deposit or wallet swap pulls from the hook
             for (uint256 i; i < 4; i++) {
                 tokens[i].approve(address(sol), type(uint256).max);
                 tokens[i].approve(address(huff), type(uint256).max);
@@ -69,6 +76,16 @@ contract EquivalenceHandler is Test {
             _both("seed", actors[0], abi.encodeCall(IVault.addLiquidityInternal, (lo, hi, 3e23, 3e23, 0, 0, block.timestamp)));
             _both("seed", actors[1], abi.encodeCall(IVault.addLiquidityInternal, (lo, hi, 1e23, 1e23, 0, 0, block.timestamp)));
         }
+        // the hook token: a wallet, internal balances of every id, C's operator approval and B's finite allowance of
+        // every id (tokens and LP shares), so that its transfer and transferFrom have something to move
+        for (uint256 i; i < 4; i++) {
+            _fund(address(hook), tokens[i], 1e24);
+        }
+        for (uint256 i; i < 10; i++) {
+            _both("seed", actors[1], abi.encodeCall(IVault.approve, (address(hook), _anyId(i), 1e24)));
+            _both("seed", actors[0], abi.encodeCall(IVault.transfer, (address(hook), _anyId(i), i < 4 ? 1e24 : 3e22)));
+        }
+        _both("seed", actors[2], abi.encodeCall(IVault.setOperator, (address(hook), true)));
     }
 
     // ------------------------------------------------------------ views for the invariants
@@ -94,7 +111,7 @@ contract EquivalenceHandler is Test {
 
     // ------------------------------------------------------------ comparison
 
-    function _fail(string memory op, string memory why) internal {
+    function _fail(string memory op, string memory why) internal override {
         if (bytes(failure).length == 0) failure = string.concat(op, ": ", why);
     }
 
@@ -111,14 +128,23 @@ contract EquivalenceHandler is Test {
 
     /// The same call on both vaults; records success, return data and vault logs differences.
     function _both(string memory op, address from, bytes memory data) internal {
-        _bothValue(op, from, 0, data);
+        _bothValue(op, from, 0, 0, data);
+    }
+
+    /// _both for an action that moves `from`'s internal balance of id `moved` around its token calls
+    function _both(string memory op, address from, uint256 moved, bytes memory data) internal {
+        _bothValue(op, from, 0, moved, data);
     }
 
     /// _both with ETH attached: `from` holds exactly `value` before each call.
-    function _bothValue(string memory op, address from, uint256 value, bytes memory data) internal {
+    /// The hook token is armed once, before both calls, with the call its script makes for this action.
+    function _bothValue(string memory op, address from, uint256 value, uint256 moved, bytes memory data) internal {
+        _record();
+        bool aims = _hookArm(from, moved);
         (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _call(sol, from, value, data);
         (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _call(huff, from, value, data);
         calls[keccak256(abi.encode(op, okS))]++;
+        _hookSettle(op, aims);
         if (okS != okH) return _fail(op, "success differs");
         if (keccak256(retS) != keccak256(retH)) return _fail(op, "return or revert data differs");
         if (logsS.length != logsH.length) return _fail(op, "log count differs");
@@ -133,8 +159,21 @@ contract EquivalenceHandler is Test {
 
     // ------------------------------------------------------------ helpers
 
-    function _actor(uint8 i) internal view returns (address) {
+    function _reference() internal view override returns (HuffSwapVault) {
+        return sol;
+    }
+
+    function _port() internal view override returns (HuffSwapVault) {
+        return huff;
+    }
+
+    function _actor(uint8 i) internal view override returns (address) {
         return actors[i % 3];
+    }
+
+    /// an actor or, one time in four, the hook token: the spender of approve and setOperator
+    function _spender(uint8 i) internal view returns (address) {
+        return i % 4 == 3 ? address(hook) : _actor(i);
     }
 
     function _tid(uint256 i) internal view returns (uint256) {
@@ -142,7 +181,7 @@ contract EquivalenceHandler is Test {
     }
 
     /// any id the vault knows: a token or a pool
-    function _anyId(uint256 i) internal view returns (uint256) {
+    function _anyId(uint256 i) internal view override returns (uint256) {
         i %= 10;
         return i < 4 ? _tid(i) : uint256(poolIdAt(i - 4));
     }
@@ -154,7 +193,7 @@ contract EquivalenceHandler is Test {
 
     /// an amount to spend from the owner's internal balance of id: a round number, a share of the balance
     /// (up to 120%, so some calls overdraw), or any bounded number (dust and edge values included)
-    function _amount(uint256 raw, address owner, uint256 id) internal view returns (uint256) {
+    function _amount(uint256 raw, address owner, uint256 id) internal view override returns (uint256) {
         uint256 kind = raw % 4;
         if (kind == 0) return _round(raw);
         if (kind == 3) return bound(raw >> 8, 0, 1e24);
@@ -198,18 +237,20 @@ contract EquivalenceHandler is Test {
         address a = _actor(who);
         uint256 amount = _pull(raw);
         _fund(a, tokens[tok % 4], amount);
-        _both("deposit", a, abi.encodeCall(IVault.deposit, (address(tokens[tok % 4]), amount)));
+        _both("deposit", a, _tid(tok), abi.encodeCall(IVault.deposit, (address(tokens[tok % 4]), amount)));
     }
 
     function withdraw(uint8 who, uint256 id, uint256 raw) external {
         address a = _actor(who);
-        _both("withdraw", a, abi.encodeCall(IVault.withdraw, (address(tokens[id % 4]), _amount(raw, a, _tid(id)))));
+        bytes memory data = abi.encodeCall(IVault.withdraw, (address(tokens[id % 4]), _amount(raw, a, _tid(id))));
+        _both("withdraw", a, _tid(id), data);
     }
 
     function transfer(uint8 from, uint8 to, uint256 idSeed, uint256 raw) external {
         address f = _actor(from);
         uint256 id = _anyId(idSeed);
-        address r = to % 4 == 3 ? address(0) : _actor(to);
+        uint8 k = to % 5; // an actor, address(0) (InvalidReceiver) or the hook token
+        address r = k == 3 ? address(0) : k == 4 ? address(hook) : _actor(k);
         _both("transfer", f, abi.encodeCall(IVault.transfer, (r, id, _amount(raw, f, id))));
     }
 
@@ -225,11 +266,11 @@ contract EquivalenceHandler is Test {
 
     function approve(uint8 owner, uint8 spender, uint256 idSeed, uint256 raw) external {
         uint256 amount = raw % 5 == 0 ? type(uint256).max : bound(raw >> 8, 0, 1e24);
-        _both("approve", _actor(owner), abi.encodeCall(IVault.approve, (_actor(spender), _anyId(idSeed), amount)));
+        _both("approve", _actor(owner), abi.encodeCall(IVault.approve, (_spender(spender), _anyId(idSeed), amount)));
     }
 
     function setOperator(uint8 owner, uint8 spender, bool approved) external {
-        _both("setOperator", _actor(owner), abi.encodeCall(IVault.setOperator, (_actor(spender), approved)));
+        _both("setOperator", _actor(owner), abi.encodeCall(IVault.setOperator, (_spender(spender), approved)));
     }
 
     // ------------------------------------------------------------ liquidity
@@ -246,7 +287,7 @@ contract EquivalenceHandler is Test {
             _fund(a, t1, d1);
         }
         bytes memory data = _addData(wallet, t0, t1, d0, d1, minRaw);
-        _both(wallet ? "addLiquidity" : "addLiquidityInternal", a, data);
+        _both(wallet ? "addLiquidity" : "addLiquidityInternal", a, uint256(sol.poolId(address(t0), address(t1))), data);
     }
 
     function _addData(bool wallet, MockERC20 t0, MockERC20 t1, uint256 d0, uint256 d1, uint256 minRaw)
@@ -265,9 +306,9 @@ contract EquivalenceHandler is Test {
     function removeLiquidity(uint8 who, uint8 pair, uint256 raw, bool wallet, uint8 flip) external {
         address a = _actor(who);
         (MockERC20 t0, MockERC20 t1) = _pair(pair, flip);
-        uint256 shares = _amount(raw, a, uint256(sol.poolId(address(t0), address(t1))));
-        bytes memory data = _removeData(wallet, t0, t1, shares, raw);
-        _both(wallet ? "removeLiquidity" : "removeLiquidityInternal", a, data);
+        uint256 lp = uint256(sol.poolId(address(t0), address(t1)));
+        bytes memory data = _removeData(wallet, t0, t1, _amount(raw, a, lp), raw);
+        _both(wallet ? "removeLiquidity" : "removeLiquidityInternal", a, lp, data);
     }
 
     function _removeData(bool wallet, MockERC20 t0, MockERC20 t1, uint256 shares, uint256 raw)
@@ -283,7 +324,7 @@ contract EquivalenceHandler is Test {
     }
 
     /// the pair in sorted order, or flipped one time in eight (the reference then reverts, and so must Huff)
-    function _pair(uint8 pair, uint8 flip) internal view returns (MockERC20 t0, MockERC20 t1) {
+    function _pair(uint8 pair, uint8 flip) internal view override returns (MockERC20 t0, MockERC20 t1) {
         uint256 k = pair % 6;
         (t0, t1) = (tokens[pairLo[k]], tokens[pairHi[k]]);
         if (flip % 8 == 0) (t0, t1) = (t1, t0);
@@ -327,6 +368,7 @@ contract EquivalenceHandler is Test {
         _both(
             "swapToInternal",
             a,
+            uint256(uint160(path[path.length - 1])),
             abi.encodeCall(
                 IVault.swapToInternal, (path, amount, _min(minOut), _deadline(raw >> 64))
             )
@@ -339,6 +381,7 @@ contract EquivalenceHandler is Test {
         _both(
             "swapFromInternal",
             a,
+            uint256(uint160(path[0])),
             abi.encodeCall(
                 IVault.swapFromInternal,
                 (
@@ -435,6 +478,7 @@ contract EquivalenceHandler is Test {
         _both(
             "swapExactOutToInternal",
             a,
+            uint256(uint160(path[path.length - 1])),
             abi.encodeCall(IVault.swapExactOutToInternal, (path, out, _maxIn(maxRaw, quote), _deadline(raw >> 64)))
         );
     }
@@ -447,6 +491,7 @@ contract EquivalenceHandler is Test {
         _both(
             "swapExactOutFromInternal",
             _actor(who),
+            uint256(uint160(path[0])),
             abi.encodeCall(IVault.swapExactOutFromInternal, (path, out, maxIn, r, _deadline(raw >> 64)))
         );
     }
@@ -457,13 +502,14 @@ contract EquivalenceHandler is Test {
     /// amount or any bounded one
     function depositETH(uint8 who, uint256 raw) external {
         uint256 value = raw % 8 == 0 ? 0 : _pull(raw);
-        _bothValue("depositETH", _actor(who), value, abi.encodeCall(IVault.depositETH, ()));
+        _bothValue("depositETH", _actor(who), value, 0, abi.encodeCall(IVault.depositETH, ()));
     }
 
     // ------------------------------------------------------------ environment
 
     /// tokens sent straight to both vaults: nobody owns them
     function donate(uint8 tok, uint256 raw) external {
+        _record();
         MockERC20 t = tokens[tok % 4];
         uint256 amount = bound(raw, 0, 1e24);
         deal(address(t), address(sol), t.balanceOf(address(sol)) + amount);
@@ -472,6 +518,7 @@ contract EquivalenceHandler is Test {
     }
 
     function warp(uint256 dt) external {
+        _record();
         vm.warp(block.timestamp + bound(dt, 0, 3 days));
     }
 }
@@ -483,15 +530,46 @@ contract VaultEquivalenceInvariant is Test {
     HuffSwapVault sol;
     HuffSwapVault huff;
 
+    /// The campaign totals (abi-encoded) and the digest of the last run added to them, kept in the process
+    /// environment, which outlives the runs: forge resets the EVM state every run.
+    string internal constant TOTALS = "VAULT_EQUIVALENCE_TOTALS";
+    string internal constant COUNTED = "VAULT_EQUIVALENCE_COUNTED";
+    /// runs counted, 19 actions x (ok, reverted), 5 hook script kinds x 4 outcomes, 8 actions x (fires, hits)
+    uint256 internal constant COUNTS = 75;
+
     function setUp() public {
         sol = new HuffSwapVault(etchWETH(vm));
         huff = HuffSwapVault(deployVault(vm));
         h = new EquivalenceHandler(sol, huff);
         targetContract(address(h));
+        // forge runs setUp once per campaign: the runs and the replay after them start from the state it leaves
+        vm.setEnv(TOTALS, vm.toString(abi.encode(new uint256[](COUNTS))));
+        vm.setEnv(COUNTED, vm.toString(bytes32(0)));
     }
 
-    /// how often each action succeeded and reverted, to see that the campaign reaches every path
+    /// Prints campaign totals, to see that the campaign reaches every path: how often each action succeeded and
+    /// reverted; per hook script kind, how the hook token's calls into the reference went on pulls and pushes; and,
+    /// per action that moves the caller's balance of an id around a token call, the hook's fires and hits (see
+    /// HookScript.hookReach). The handler's counts reset every run, so each run adds its own to the environment.
+    /// After the runs, forge replays the last one to show these logs; its digest is the last one counted, so it only
+    /// prints. The totals are exact with one invariant worker, which is what forge 1.10.1's default ("auto") runs this
+    /// campaign with; several workers (--invariant-workers) race on the environment, and the totals undercount.
     function afterInvariant() public {
+        (string[] memory names, uint256[] memory counts) = _runCounts();
+        uint256[] memory totals = abi.decode(vm.envBytes(TOTALS), (uint256[]));
+        bytes32 run = h.runDigest();
+        if (run != vm.envBytes32(COUNTED)) {
+            totals = _sum(totals, counts);
+            vm.setEnv(TOTALS, vm.toString(abi.encode(totals)));
+            vm.setEnv(COUNTED, vm.toString(run));
+        }
+        for (uint256 i; i < COUNTS; i++) {
+            emit log_named_uint(names[i], totals[i]);
+        }
+    }
+
+    /// this run's counts, under the names afterInvariant prints them with
+    function _runCounts() internal view returns (string[] memory names, uint256[] memory counts) {
         string[19] memory ops = [
             "deposit",
             "withdraw",
@@ -513,9 +591,45 @@ contract VaultEquivalenceInvariant is Test {
             "swapExactOutFromInternal",
             "depositETH"
         ];
-        for (uint256 i; i < ops.length; i++) {
-            emit log_named_uint(string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));
-            emit log_named_uint(string.concat(ops[i], " reverted"), h.calls(keccak256(abi.encode(ops[i], false))));
+        string[5] memory kinds = ["transfer", "transferFrom", "approve", "setOperator", "locked"];
+        string[4] memory outcomes = [" pull ok", " pull reverted", " push ok", " push reverted"];
+        string[8] memory moving = [
+            "deposit",
+            "withdraw",
+            "addLiquidity",
+            "removeLiquidity",
+            "swapToInternal",
+            "swapFromInternal",
+            "swapExactOutToInternal",
+            "swapExactOutFromInternal"
+        ];
+        (names, counts) = (new string[](COUNTS), new uint256[](COUNTS));
+        (names[0], counts[0]) = ("runs counted", 1);
+        uint256 n = 1;
+        for (uint256 i; i < 19; i++) {
+            (names[n], counts[n]) = (string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));
+            (names[n + 1], counts[n + 1]) =
+                (string.concat(ops[i], " reverted"), h.calls(keccak256(abi.encode(ops[i], false))));
+            n += 2;
+        }
+        for (uint256 k; k < 5; k++) {
+            for (uint256 c; c < 4; c++) {
+                (names[n], counts[n]) = (string.concat("hook ", kinds[k], outcomes[c]), h.hookFires(k + 1, c));
+                n++;
+            }
+        }
+        for (uint256 i; i < 8; i++) {
+            bytes32 key = keccak256(bytes(moving[i]));
+            (names[n], counts[n]) = (string.concat("hook fires in ", moving[i]), h.hookReach(key, 0));
+            (names[n + 1], counts[n + 1]) = (string.concat("hook hits in ", moving[i]), h.hookReach(key, 1));
+            n += 2;
+        }
+    }
+
+    function _sum(uint256[] memory a, uint256[] memory b) internal pure returns (uint256[] memory s) {
+        s = new uint256[](a.length);
+        for (uint256 i; i < a.length; i++) {
+            s[i] = a[i] + b[i];
         }
     }
 
@@ -528,21 +642,22 @@ contract VaultEquivalenceInvariant is Test {
         assertEq(h.failure(), "");
     }
 
-    /// balances (actors and address(0)), allowances, operators, pools, oracles and supplies agree
+    /// balances (actors, the hook token and address(0)), allowances and operators (address(0) a spender too), pools,
+    /// oracles and supplies agree
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
     /// forge-config: deep.invariant.runs = 2000
     /// forge-config: deep.invariant.depth = 200
     function invariant_everyViewAgrees() public view {
         uint256[] memory ids = h.ids();
-        address[4] memory holders = [h.actors(0), h.actors(1), h.actors(2), address(0)];
+        address[5] memory holders = [h.actors(0), h.actors(1), h.actors(2), address(h.hook()), address(0)];
         for (uint256 i; i < ids.length; i++) {
             assertEq(huff.totalSupply(ids[i]), sol.totalSupply(ids[i]), "totalSupply");
-            for (uint256 x; x < 4; x++) {
+            for (uint256 x; x < 5; x++) {
                 assertEq(huff.balanceOf(holders[x], ids[i]), sol.balanceOf(holders[x], ids[i]), "balanceOf");
             }
-            for (uint256 x; x < 3; x++) {
-                for (uint256 y; y < 3; y++) {
+            for (uint256 x; x < 4; x++) {
+                for (uint256 y; y < 5; y++) {
                     assertEq(
                         huff.allowance(holders[x], holders[y], ids[i]),
                         sol.allowance(holders[x], holders[y], ids[i]),
@@ -551,8 +666,8 @@ contract VaultEquivalenceInvariant is Test {
                 }
             }
         }
-        for (uint256 x; x < 3; x++) {
-            for (uint256 y; y < 3; y++) {
+        for (uint256 x; x < 4; x++) {
+            for (uint256 y; y < 5; y++) {
                 assertEq(huff.isOperator(holders[x], holders[y]), sol.isOperator(holders[x], holders[y]), "isOperator");
             }
         }
@@ -570,7 +685,8 @@ contract VaultEquivalenceInvariant is Test {
         }
     }
 
-    /// each vault holds exactly what it owes: internal balances, reserves, plus what was donated to it
+    /// each vault holds exactly what it owes: internal balances (the hook token's too), reserves, plus what was
+    /// donated to it
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
     /// forge-config: deep.invariant.runs = 2000
@@ -584,8 +700,8 @@ contract VaultEquivalenceInvariant is Test {
         for (uint256 i; i < 4; i++) {
             MockERC20 t = h.tokens(i);
             uint256 owed = h.donated(address(t));
-            for (uint256 a; a < 3; a++) {
-                owed += v.balanceOf(h.actors(a), uint256(uint160(address(t))));
+            for (uint256 a; a < 4; a++) {
+                owed += v.balanceOf(a < 3 ? h.actors(a) : address(h.hook()), uint256(uint160(address(t))));
             }
             for (uint256 k; k < 6; k++) {
                 (address lo, address hi) = h.poolTokens(k);
