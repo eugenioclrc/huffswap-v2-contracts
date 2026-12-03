@@ -6,33 +6,36 @@ import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
-import {PushReentrantToken, ReentrantToken} from "./mocks.sol";
+import {PushReentrantToken, ReentrantToken, ReentrantWETH, WETH9} from "./mocks.sol";
 
-/// Every mutating function except the four ledger-only ones, called from a token hook while the vault is
+/// Every mutating function (depositETH included) except the four ledger-only ones, called from a token hook while the vault is
 /// mid-call, reverts with Reentrancy() on the Huff port exactly as on the reference. transfer, transferFrom,
 /// approve and setOperator have no guard: from the hook they run as usual, with the same outcome on both. The hook
 /// runs during a pull (ReentrantToken.transferFrom) or during a push (PushReentrantToken.transfer), reached by
 /// the outer call of each Via. A swap the ABI decoder rejects reverts with empty data even then: the decoder runs
 /// before the lock.
 contract HuffReentrancyTest is VaultEquivalence {
-    uint256 constant FUNCTIONS = 18;
+    uint256 constant FUNCTIONS = 19;
     /// Functions 0..3 (transfer, transferFrom, approve, setOperator) are not guarded.
     uint256 constant LEDGER_ONLY = 4;
     /// Functions 10..17 are the eight swaps.
     uint256 constant FIRST_SWAP = 10;
+    uint256 constant AFTER_LAST_SWAP = 18;
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
     address other = makeAddr("other");
 
-    /// The outer call and the token call its hook runs in: deposit's pull, withdraw's push, the late pull of
-    /// swapExactOut and swapExactOutToInternal, the push of swapExactOut and swapExactOutFromInternal.
+    /// The outer call and the call its hook runs in: deposit's pull, withdraw's push, the late pull of
+    /// swapExactOut and swapExactOutToInternal, the push of swapExactOut and swapExactOutFromInternal, the
+    /// deposit() call of depositETH to WETH.
     enum Via {
         DepositPull,
         WithdrawPush,
         ExactOutPull,
         ExactOutToInternalPull,
         ExactOutPush,
-        ExactOutFromInternalPush
+        ExactOutFromInternalPush,
+        DepositETHWrap
     }
 
     function setUp() public {
@@ -40,7 +43,7 @@ contract HuffReentrancyTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[18] memory n = [
+        string[19] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -58,7 +61,8 @@ contract HuffReentrancyTest is VaultEquivalence {
             "swapExactOut",
             "swapExactOutInternal",
             "swapExactOutToInternal",
-            "swapExactOutFromInternal"
+            "swapExactOutFromInternal",
+            "depositETH"
         ];
         return n[i];
     }
@@ -87,7 +91,8 @@ contract HuffReentrancyTest is VaultEquivalence {
         if (i == 14) return abi.encodeCall(IVault.swapExactOut, (path, 1, max, other, block.timestamp));
         if (i == 15) return abi.encodeCall(IVault.swapExactOutInternal, (path, 1, max, block.timestamp));
         if (i == 16) return abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, max, block.timestamp));
-        return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, max, other, block.timestamp));
+        if (i == 17) return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, max, other, block.timestamp));
+        return abi.encodeCall(IVault.depositETH, ());
     }
 
     /// Swap i (FIRST_SWAP and up) as _inner builds it, with one defect only the ABI decoder sees: in the 5-argument
@@ -192,20 +197,35 @@ contract HuffReentrancyTest is VaultEquivalence {
         return (p.reentered(), p.reentrySucceeded(), p.reentryError());
     }
 
+    /// depositETH against v with the WETH at WETH9 replaced by one whose deposit() runs call i.
+    function _viaDepositETH(HuffSwapVault v, uint256 i) internal returns (bool reentered, bool ok, bytes memory err) {
+        vm.etch(WETH9, address(new ReentrantWETH()).code);
+        ReentrantWETH weth = ReentrantWETH(payable(WETH9));
+        weth.arm(address(v), _inner(i, WETH9));
+        uint256 before = v.balanceOf(alice, uint256(uint160(WETH9)));
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        assertEq(v.depositETH{value: 1 ether}(), 1 ether, "outer call completed");
+        assertEq(v.balanceOf(alice, uint256(uint160(WETH9))), before + 1 ether, "outer call credited");
+        return (weth.reentered(), weth.reentrySucceeded(), weth.reentryError());
+    }
+
     function _via(Via via, HuffSwapVault v, uint256 i) internal returns (bool, bool, bytes memory) {
         if (via == Via.DepositPull) return _viaPull(v, i, false);
+        if (via == Via.DepositETHWrap) return _viaDepositETH(v, i);
         if (via == Via.WithdrawPush) return _viaPush(v, i);
         return _viaExactOut(v, i, via);
     }
 
     function _viaName(Via via) internal pure returns (string memory) {
-        string[6] memory n = [
+        string[7] memory n = [
             "deposit's pull",
             "withdraw's push",
             "swapExactOut's pull",
             "swapExactOutToInternal's pull",
             "swapExactOut's push",
-            "swapExactOutFromInternal's push"
+            "swapExactOutFromInternal's push",
+            "depositETH's WETH call"
         ];
         return n[uint256(via)];
     }
@@ -242,7 +262,7 @@ contract HuffReentrancyTest is VaultEquivalence {
     /// The decoder runs before nonReentrant: each swap, called from deposit's pull hook with calldata the decoder
     /// rejects, reverts with empty data on both vaults, not Reentrancy().
     function test_decoderBeforeLock() public {
-        for (uint256 i = FIRST_SWAP; i < FUNCTIONS; i++) {
+        for (uint256 i = FIRST_SWAP; i < AFTER_LAST_SWAP; i++) {
             (bool rS, bool okS, bytes memory eS) = _viaPull(sol, i, true);
             (bool rH, bool okH, bytes memory eH) = _viaPull(huff, i, true);
             string memory tag = string.concat(_name(i), " undecodable, via deposit's pull");
@@ -267,6 +287,13 @@ contract HuffReentrancyTest is VaultEquivalence {
         for (uint256 i; i < FUNCTIONS; i++) {
             _check(Via.ExactOutPush, i);
             _check(Via.ExactOutFromInternalPush, i);
+        }
+    }
+
+    /// depositETH as the outer call: the hook runs in the WETH.deposit() call, with the lock held.
+    function test_guardedFunctionsBlockedDuringTheWETHCall() public {
+        for (uint256 i; i < FUNCTIONS; i++) {
+            _check(Via.DepositETHWrap, i);
         }
     }
 

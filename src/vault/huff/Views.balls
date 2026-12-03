@@ -1,10 +1,10 @@
 // Views.balls: the read-only getters of the vault, each a whole external function (decode, read, return).
 // Mirrors the public getters and view/pure functions of src/vault/VaultLedger.sol (balanceOf, allowance,
 // isOperator, totalSupply, supportsInterface) and src/vault/HuffSwapVault.sol (pools, oracles, poolId,
-// MINIMUM_LIQUIDITY): same selectors, same return data, same empty revert on malformed calldata.
+// MINIMUM_LIQUIDITY, WETH): same selectors, same return data, same empty revert on malformed calldata.
 //
 // Relies on: the slot helpers of Slots.balls (BALANCE_SLOT, ALLOWANCE_SLOT, OPERATOR_SLOT), REVERT_EMPTY_IF and
-// the constants (MASK112, MINIMUM_LIQUIDITY, IID_*) of template.huff, and the dispatcher in src/Vault.huff,
+// the constants (MASK112, MINIMUM_LIQUIDITY, WETH, IID_*) of template.huff, and the dispatcher in src/Vault.huff,
 // which has already rejected unknown selectors and any call with value (every reference getter is view or pure,
 // so nonpayable) before any view runs.
 //
@@ -32,6 +32,7 @@ extern OPERATOR_SLOT() stack(2, 1) writes(MEMORY)                        // Slot
 // Constants (template.huff).
 const MASK112
 const MINIMUM_LIQUIDITY
+const WETH
 const IID_ERC6909
 const IID_ERC165
 
@@ -137,5 +138,12 @@ fn SUPPORTS_INTERFACE() -> () {
 /// arguments, so no decoder check.
 fn MINIMUM_LIQUIDITY_VIEW() -> () {
     mstore(0x00, MINIMUM_LIQUIDITY)
+    return(0x00, 0x20)
+}
+
+/// WETH() returns (address), selector 0xad5c4648: the wrapped-ether token depositETH wraps into, the constant
+/// WETH of template.huff (the reference's immutable). No arguments, so no decoder check.
+fn WETH_VIEW() -> () {
+    mstore(0x00, WETH)
     return(0x00, 0x20)
 }

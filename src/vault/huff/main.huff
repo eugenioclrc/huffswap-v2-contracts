@@ -2,9 +2,9 @@
 /// @notice Huff port of src/vault/HuffSwapVault.sol and src/vault/VaultLedger.sol, which stay the reference and
 ///         the spec. The port is equivalent as seen from outside: same ABI, same return data, same events, the
 ///         same revert data (custom errors, Panic(0x11), and empty data where Solidity reverts without a
-///         reason: an unknown selector, callvalue on a nonpayable function, calldata its ABI decoder rejects),
-///         and the same exceptional halt where the reference's nonReentrant writes transient storage inside a
-///         static call (CHECK_UNLOCKED below).
+///         reason: an unknown selector, callvalue on a nonpayable function (every one but depositETH), calldata
+///         its ABI decoder rejects), and the same exceptional halt where the reference's nonReentrant writes
+///         transient storage inside a static call (CHECK_UNLOCKED below).
 /// @dev Map of the port
 ///        src/Vault.huff                  entry point: the function table and the selector dispatcher (MAIN)
 ///        src/vault/huff/template.huff    this file: storage layout, invariants, constants, event topics and the
@@ -12,12 +12,13 @@
 ///        src/vault/huff/Slots.balls      the slots of a balance, an allowance and an operator flag, and why
 ///                                        their preimages are tagged
 ///        src/vault/huff/Ledger.balls     VaultLedger: deposit, withdraw, transfer, transferFrom, approve,
-///                                        setOperator and the shared _PULL / _CREDIT / _DEBIT / _EMIT_TRANSFER
+///                                        setOperator, depositETH (HuffSwapVault's) and the shared _PULL /
+///                                        _CREDIT / _DEBIT / _EMIT_TRANSFER
 ///        src/vault/huff/Liquidity.balls  addLiquidity(Internal), removeLiquidity(Internal), the pool update
 ///        src/vault/huff/Swap.balls       swapInternal, swapExactIn, swapToInternal, swapFromInternal, one hop
 ///        src/vault/huff/SwapOut.balls    swapExactOut, swapExactOutInternal, swapExactOutToInternal,
 ///                                        swapExactOutFromInternal, one exact-output hop
-///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY
+///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY, WETH
 ///        src/libraries/*.huff            the repo's shared macros: REQUIRE (Errors), MIN / SQRT / TERNARY
 ///                                        (SafeMath), ERC20_TRANSFER (SafeERC20), LOCK / UNLOCK (ReentrancyGuard)
 ///      BALLS compiles each X.balls into X.huff; build.sh then writes main.huff = this file followed by Slots,
@@ -109,6 +110,9 @@
 // Bits 160..255: a word with any of them set is not a clean address
 #define constant HIGH96 = 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
 #define constant MINIMUM_LIQUIDITY = 0x3e8 // 1000 shares locked on address(0) by a pool's first mint
+// The wrapped-ether token depositETH wraps into: the reference's immutable WETH, fixed when the contract is built
+// instead of when it is deployed. Mainnet WETH9 by default; another chain: `hnc -e cancun -c WETH=0x... -b src/Vault.huff`.
+#define constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
 // supportsInterface ids, left-aligned as a bytes4 argument sits in calldata
 #define constant IID_ERC6909 = 0x0f632fb300000000000000000000000000000000000000000000000000000000
 #define constant IID_ERC165 = 0x01ffc9a700000000000000000000000000000000000000000000000000000000
@@ -175,6 +179,17 @@
     0x4e487b71 0x00 mstore
     <code> 0x20 mstore
     0x24 0x1c revert
+    ok:
+}
+
+/// Reverts with the returndata of the last call, whole, unless ok: what Solidity does when a high-level call
+/// fails (its revert data comes through untouched, empty or not). Stack: [ok] -> []. Scratch: 0x00.., as much as
+/// the returndata is long, only when it reverts.
+#define macro BUBBLE_REVERT_UNLESS() = takes(1) returns(0) {
+    // [ok]
+    ok jumpi
+    returndatasize 0x00 0x00 returndatacopy
+    returndatasize 0x00 revert
     ok:
 }
 
@@ -497,6 +512,47 @@
     0x20                        // [0x20]
     0x0                         // [0x20, 0x0]
     UNLOCK()                    // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro DEPOSIT_ETH() = takes(0) returns(0) {
+    // takes:                      []
+    LOCK()                      // []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    callvalue                   // [0x20, 0x0, callvalue()]
+    0x0                         // [0x20, 0x0, callvalue(), 0x0]
+    callvalue                   // [0x20, 0x0, callvalue(), 0x0, callvalue()]
+    [WETH]                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH]
+    caller                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller()]
+    0x0                         // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0]
+    callvalue                   // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue()]
+    [WETH]                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH]
+    caller                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller()]
+    0x0                         // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0]
+    0x0                         // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0]
+    0x4                         // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4]
+    0x0                         // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0]
+    callvalue                   // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue()]
+    [WETH]                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH]
+    gas                         // [..., 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas()]
+    0xd0e30db000000000000000000000000000000000000000000000000000000000
+    //                             [..., callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000]
+    0x0                         // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0]
+    [WETH]                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, WETH]
+    extcodesize                 // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, extcodesize(WETH)]
+    iszero                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH))]
+    callvalue                   // [..., WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH)), callvalue()]
+    REQUIRE(0x98fb561)          // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH))]
+    REVERT_EMPTY_IF()           // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0]
+    mstore                      // [..., 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas()]
+    call                        // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), ok]
+    BUBBLE_REVERT_UNLESS()      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller()]
+    _CREDIT()                   // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0]
+    UNLOCK()                    // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0]
+    _EMIT_TRANSFER()            // [0x20, 0x0, callvalue(), 0x0]
+    mstore                      // [0x20, 0x0]
     return                      // []
     // returns:                    []
 }
@@ -2576,6 +2632,17 @@
     0x24                        // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0, calldatasize(), 0x24]
     gt                          // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0, gt(0x24, calldatasize())]
     REVERT_EMPTY_IF()           // [0x20, 0x0, sload(add(0x3, calldataload(0x4))), 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
+
+#define macro WETH_VIEW() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    [WETH]                      // [0x20, 0x0, WETH]
+    0x0                         // [0x20, 0x0, WETH, 0x0]
     mstore                      // [0x20, 0x0]
     return                      // []
     // returns:                    []

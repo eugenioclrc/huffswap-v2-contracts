@@ -1,13 +1,14 @@
 // Ledger.balls: the ERC-6909 ledger of the Huff vault, a port of src/vault/VaultLedger.sol (the reference).
 //
-// Entry points (dispatched from src/Vault.huff, which has already rejected unknown selectors and any call with
-// value):
+// Entry points (dispatched from src/Vault.huff, which has already rejected unknown selectors and, but for
+// depositETH, any call with value):
 //   DEPOSIT       deposit(address token, uint256 amount) returns (uint256 received)
 //   WITHDRAW      withdraw(address token, uint256 amount)
 //   TRANSFER      transfer(address receiver, uint256 id, uint256 amount) returns (bool)
 //   TRANSFER_FROM transferFrom(address sender, address receiver, uint256 id, uint256 amount) returns (bool)
 //   APPROVE       approve(address spender, uint256 id, uint256 amount) returns (bool)
 //   SET_OPERATOR  setOperator(address spender, bool approved) returns (bool)
+//   DEPOSIT_ETH   depositETH() payable returns (uint256) (HuffSwapVault.sol's, not VaultLedger's)
 // Internal helpers:
 //   _SELF_BALANCE = _selfBalance, _PULL_UNCAPPED = _pullUncapped (with _TRANSFER_FROM_CALLER as solady's
 //   safeTransferFrom), _PULL = _pull, _CREDIT = _credit, _DEBIT = _debit, _CHECK_RECEIVER = _checkReceiver,
@@ -39,11 +40,13 @@ extern ALLOWANCE_SLOT() stack(3, 1) writes(MEMORY)                       // Slot
 extern OPERATOR_SLOT() stack(2, 1) writes(MEMORY)                        // Slots.balls
 extern AUTHORIZE() stack(3, 0) writes(CONTROL_FLOW, MEMORY, STORAGE)     // template.huff
 extern REVERT_EMPTY_IF() stack(1, 0) writes(CONTROL_FLOW)                // template.huff
+extern BUBBLE_REVERT_UNLESS() stack(1, 0) writes(CONTROL_FLOW, MEMORY)   // template.huff
 
 // Event topics, defined as literal constants in template.huff.
 const TRANSFER_EVENT
 const APPROVAL_EVENT
 const OPERATOR_SET_EVENT
+const WETH
 
 // ---------------------------------------------------------------------------------------------------------
 // Token movement: _selfBalance and _pull
@@ -159,11 +162,11 @@ fn _EMIT_TRANSFER(sender, receiver, id, amount) {
 // ---------------------------------------------------------------------------------------------------------
 // Entry points
 //
-// Each one starts with the checks Solidity's ABI decoder runs before the function body, folded into a single
-// REVERT_EMPTY_IF (empty revert data, like the decoder): calldata shorter than 4 + 32 bytes per argument,
-// an address argument with dirty upper bits, a bool above 1. Only deposit and withdraw then take the
-// reference's nonReentrant (LOCK / UNLOCK around the token calls, Reentrancy() = 0xab143c06 inside another
-// locked call). transfer, transferFrom, approve and setOperator have no guard, like the reference: they make no
+// Each one that takes arguments starts with the checks Solidity's ABI decoder runs before the function body,
+// folded into a single REVERT_EMPTY_IF (empty revert data, like the decoder): calldata shorter than 4 + 32
+// bytes per argument, an address argument with dirty upper bits, a bool above 1. Only deposit, withdraw and
+// depositETH take the reference's nonReentrant (LOCK / UNLOCK around the token or WETH call, Reentrancy() =
+// 0xab143c06 inside another locked call). transfer, transferFrom, approve and setOperator have no guard, like the reference: they make no
 // external call and touch neither pools nor totalSupply, so running inside a token hook is harmless.
 // ---------------------------------------------------------------------------------------------------------
 
@@ -272,5 +275,33 @@ fn SET_OPERATOR() -> () {
     mstore(0x00, approved)
     log3(0x00, 0x20, OPERATOR_SET_EVENT, caller(), spender)
     mstore(0x00, 0x01)
+    return(0x00, 0x20)
+}
+
+/// depositETH() payable returns (uint256 credited), selector 0xf6326fb3: HuffSwapVault.sol's, the only function
+/// that takes value (the dispatcher in src/Vault.huff does not test callvalue for it). Wraps the ETH sent into
+/// WETH (the constant of template.huff) and credits it to msg.sender's balance of id = WETH, emits
+/// Transfer(msg.sender, 0, msg.sender, WETH, value) and returns the value. WETH is trusted, so the credit is
+/// the value, not a measured balance delta as in _PULL.
+/// Reverts, in the reference's order: Reentrancy() = 0xab143c06 (LOCK first, so a static call halts here, as
+/// the reference's nonReentrant does); InsufficientInputAmount() = 0x098fb561 for a call without value;
+/// empty data when WETH has no code (the reference's extcodesize test before a high-level call); WETH's own
+/// revert data, whole, when deposit() fails; Panic(0x11) when the credit would overflow. The lock is held
+/// during the WETH call. No ledger value is read before it: _CREDIT reads the balance afresh, so what a hook
+/// of WETH changed in the ledger meanwhile (a ledger-only function takes no lock) is kept.
+/// Scratch: 0x00..0x3f, and 0x00.. the length of WETH's revert data.
+fn DEPOSIT_ETH() -> () {
+    LOCK()
+    // InsufficientInputAmount() = 0x098fb561
+    REQUIRE<0x098fb561>(callvalue())
+    REVERT_EMPTY_IF(iszero(extcodesize(WETH)))
+    // deposit() = 0xd0e30db0, left-aligned at the start of memory
+    mstore(0x00, 0xd0e30db000000000000000000000000000000000000000000000000000000000)
+    ok = call(gas(), WETH, callvalue(), 0x00, 0x04, 0x00, 0x00)
+    BUBBLE_REVERT_UNLESS(ok)
+    _CREDIT(caller(), WETH, callvalue())
+    _EMIT_TRANSFER(0x00, caller(), WETH, callvalue())
+    UNLOCK()
+    mstore(0x00, callvalue())
     return(0x00, 0x20)
 }

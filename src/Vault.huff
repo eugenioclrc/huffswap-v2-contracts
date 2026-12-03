@@ -4,17 +4,18 @@
 ///         build, tests); the function bodies are the BALLS macros assembled into src/vault/huff/main.huff.
 #include "src/vault/huff/main.huff"
 
-// 27 of the reference's 29 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
-// methodIdentifiers): all but depositETH() and WETH(), which the port does not have yet. Nothing in the bytecode
-// comes from these lines: MAIN compares literal selectors and each body writes its own return data (hence the
+// The reference's 29 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
+// methodIdentifiers). Nothing in the bytecode comes from these lines: MAIN compares literal selectors and each body writes its own return data (hence the
 // placeholder `returns ()`). build.sh reads them to check the dispatcher below.
 #define function MINIMUM_LIQUIDITY() nonpayable returns ()
+#define function WETH() nonpayable returns ()
 #define function addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256) nonpayable returns ()
 #define function addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256) nonpayable returns ()
 #define function allowance(address,address,uint256) nonpayable returns ()
 #define function approve(address,uint256,uint256) nonpayable returns ()
 #define function balanceOf(address,uint256) nonpayable returns ()
 #define function deposit(address,uint256) nonpayable returns ()
+#define function depositETH() payable returns ()
 #define function isOperator(address,address) nonpayable returns ()
 #define function oracles(bytes32) nonpayable returns ()
 #define function poolId(address,address) nonpayable returns ()
@@ -38,7 +39,7 @@
 
 // Dispatch, in three steps:
 // 1. swapInternal (the arbitrage hot path) is compared first, so it skips the hash and the table. It is not in
-//    the table: its selector hashes to bucket 12.
+//    the table: its selector hashes to bucket 12, which is depositETH's.
 // 2. Every other selector goes through VAULT_DISPATCH, 64 buckets of 2-byte code offsets indexed by a perfect
 //    hash of the selector, ((sig * 337) >> 25) & 63. MAIN computes ((sig * 337) >> 24) & 0x7e, the bucket
 //    times 2 (the byte offset of its entry), copies the entry's 2 bytes from code to memory 0x1e..0x1f and
@@ -47,20 +48,20 @@
 //    its own selector, callvalue is or-ed in, and anything non-zero jumps to not_found. Empty buckets point
 //    at not_found directly. The dispatch leaves sig on the stack for that `sub`; when swapInternal matches or
 //    an empty bucket jumps straight to not_found it stays there, harmless since both end in return or revert.
-// The reference has no fallback and no receive, and every function above is nonpayable there, so both revert
-// with empty data on an unknown selector, on calldata shorter than 4 bytes (no selector ends in a zero byte, so a
-// zero-padded one matches none) and on any call with value: each target folds callvalue into its selector
-// re-check, and swapInternal into its decoder's empty revert (Swap.balls). build.sh fails on a collision, when a
-// selector's bucket N does not hold jt_N or its re-check is not right under jt_N:, and when an empty bucket holds
-// anything but not_found.
-// ponytail: the hash is perfect only for this selector set (depositETH() and WETH() would take buckets 12 and
-// 27); another function needs a free bucket, or a new (M, shift), new jt_N labels and the same change in
-// build.sh's check.
+// The reference has no fallback and no receive, and every function above but depositETH() is nonpayable there, so
+// both revert with empty data on an unknown selector, on calldata shorter than 4 bytes (no selector ends in a
+// zero byte, so a zero-padded one matches none) and on any call with value, depositETH() aside: each other target
+// folds callvalue into its selector re-check, and swapInternal into its decoder's empty revert (Swap.balls).
+// depositETH's target compares the selector alone, which is what makes it payable (it rejects a call without
+// value itself); build.sh accepts that only for it. build.sh fails on a collision, when a selector's bucket N does
+// not hold jt_N or its re-check is not right under jt_N:, and when an empty bucket holds anything but not_found.
+// ponytail: the hash is perfect only for this selector set; another function needs a free bucket, or a new
+// (M, shift), new jt_N labels and the same change in build.sh's check. Bucket 24 is free.
 #define jumptable__packed VAULT_DISPATCH {
     not_found not_found not_found not_found not_found not_found jt_6 not_found
-    not_found not_found not_found not_found not_found jt_13 not_found jt_15
+    not_found not_found not_found not_found jt_12 jt_13 not_found jt_15
     jt_16 not_found jt_18 jt_19 jt_20 not_found not_found jt_23
-    not_found jt_25 jt_26 not_found not_found not_found not_found not_found
+    not_found jt_25 jt_26 jt_27 not_found not_found not_found not_found
     jt_32 not_found not_found jt_35 jt_36 jt_37 jt_38 jt_39
     jt_40 not_found not_found not_found not_found not_found jt_46 jt_47
     not_found jt_49 not_found not_found jt_52 not_found jt_54 jt_55
@@ -89,6 +90,11 @@
     jt_18:
       0xba9a7a56 sub callvalue or not_found jumpi
       MINIMUM_LIQUIDITY_VIEW()
+
+    // WETH()
+    jt_27:
+      0xad5c4648 sub callvalue or not_found jumpi
+      WETH_VIEW()
 
     // addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)
     jt_32:
@@ -119,6 +125,11 @@
     jt_20:
       0x47e7ef24 sub callvalue or not_found jumpi
       DEPOSIT()
+
+    // depositETH(): payable, so no `callvalue or`; DEPOSIT_ETH rejects a call without value
+    jt_12:
+      0xf6326fb3 sub not_found jumpi
+      DEPOSIT_ETH()
 
     // isOperator(address,address)
     jt_46:

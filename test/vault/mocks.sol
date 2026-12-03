@@ -135,6 +135,31 @@ contract PushReentrantToken is MockERC20 {
     }
 }
 
+/// Etched at WETH9: deposit() (the fallback) calls an arbitrary target as WETH, once per arm(), records the
+/// outcome and then accepts the ETH like a WETH. The state lives at the etched address, so arm() after etching.
+contract ReentrantWETH {
+    address public target;
+    bytes public data;
+    bool public reentered;
+    bool public reentrySucceeded;
+    bytes public reentryError;
+
+    function arm(address target_, bytes calldata data_) external {
+        target = target_;
+        data = data_;
+        reentered = false;
+    }
+
+    receive() external payable {}
+
+    fallback() external payable {
+        if (target != address(0) && !reentered) {
+            reentered = true;
+            (reentrySucceeded, reentryError) = target.call(data);
+        }
+    }
+}
+
 /// Calls an arbitrary target inside transferFrom and records the outcome of that call.
 contract ReentrantToken is MockERC20 {
     address public target;

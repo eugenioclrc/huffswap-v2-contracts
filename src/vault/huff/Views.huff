@@ -220,4 +220,15 @@
     return                      // []
     // returns:                    []
 }
+
+#define macro WETH_VIEW() = takes(0) returns(0) {
+    // takes:                      []
+    0x20                        // [0x20]
+    0x0                         // [0x20, 0x0]
+    [WETH]                      // [0x20, 0x0, WETH]
+    0x0                         // [0x20, 0x0, WETH, 0x0]
+    mstore                      // [0x20, 0x0]
+    return                      // []
+    // returns:                    []
+}
 // balls-insert-end

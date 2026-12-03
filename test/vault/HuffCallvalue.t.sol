@@ -3,16 +3,19 @@ pragma solidity 0.8.25;
 
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
+import {WETH9} from "./mocks.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
 
-/// Of the reference's functions only depositETH is payable, and the port does not have it yet: the reference
-/// reverts with empty data when ETH is attached to any of the port's 27 selectors. The Huff dispatcher folds
-/// `callvalue` into the selector check of each jump table target (and of swapInternal, which is checked before
-/// the table), so a target that dropped it would accept ETH silently. This sends value with all 27 selectors,
-/// once with zero-padded arguments and once with a realistic set.
+/// Of the reference's 29 functions only depositETH is payable: the reference reverts with empty data when ETH is
+/// attached to any of the other 28 selectors (or to empty calldata). The Huff dispatcher folds `callvalue` into
+/// the selector check of each jump table target but depositETH's (and of swapInternal, which is checked before
+/// the table), so a target that dropped it would accept ETH silently. This sends value with all 28 selectors,
+/// once with zero-padded arguments and once with a realistic set, and checks that depositETH takes it.
 contract HuffCallvalueTest is VaultEquivalence {
-    uint256 constant SELECTORS = 27;
+    uint256 constant SELECTORS = 29;
+    /// the last selector, depositETH, is the only one that takes value
+    uint256 constant DEPOSIT_ETH = 28;
     uint256 constant LARGE_VALUE = 1e30;
     address alice = makeAddr("alice");
     address other = makeAddr("other");
@@ -29,7 +32,7 @@ contract HuffCallvalueTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[27] memory n = [
+        string[29] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -56,7 +59,9 @@ contract HuffCallvalueTest is VaultEquivalence {
             "oracles",
             "poolId",
             "supportsInterface",
-            "MINIMUM_LIQUIDITY"
+            "MINIMUM_LIQUIDITY",
+            "WETH",
+            "depositETH"
         ];
         return n[i];
     }
@@ -88,7 +93,9 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 23) return IVault.oracles.selector;
         if (i == 24) return IVault.poolId.selector;
         if (i == 25) return IVault.supportsInterface.selector;
-        return IVault.MINIMUM_LIQUIDITY.selector;
+        if (i == 26) return IVault.MINIMUM_LIQUIDITY.selector;
+        if (i == 27) return IVault.WETH.selector;
+        return IVault.depositETH.selector;
     }
 
     /// Well-formed arguments: without the value, most of these would run to completion or fail on state.
@@ -124,7 +131,9 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 23) return abi.encodeCall(IVault.oracles, (pid));
         if (i == 24) return abi.encodeCall(IVault.poolId, (lo, hi));
         if (i == 25) return abi.encodeCall(IVault.supportsInterface, (bytes4(0x0f632fb3)));
-        return abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
+        if (i == 26) return abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
+        if (i == 27) return abi.encodeCall(IVault.WETH, ());
+        return abi.encodeCall(IVault.depositETH, ());
     }
 
     function _zeroPadded(uint256 i) internal pure returns (bytes memory) {
@@ -150,7 +159,7 @@ contract HuffCallvalueTest is VaultEquivalence {
     }
 
     function _sweep(uint256 value) internal {
-        for (uint256 i; i < SELECTORS; i++) {
+        for (uint256 i; i < DEPOSIT_ETH; i++) {
             _check(i, _zeroPadded(i), value, "zero-padded");
             _check(i, _realistic(i), value, "realistic");
         }
@@ -169,6 +178,32 @@ contract HuffCallvalueTest is VaultEquivalence {
         for (uint256 i; i < SELECTORS; i++) {
             _same(alice, _zeroPadded(i));
             _same(alice, _realistic(i));
+        }
+    }
+
+    /// depositETH takes value on both, whatever follows the selector, and credits it as WETH.
+    function test_depositETHAcceptsValue() public {
+        uint256[3] memory values = [uint256(1), 1 ether, LARGE_VALUE];
+        for (uint256 v; v < values.length; v++) {
+            for (uint256 k; k < 2; k++) {
+                bytes memory data = k == 0 ? _zeroPadded(DEPOSIT_ETH) : _realistic(DEPOSIT_ETH);
+                bytes memory ret = _sameValue(alice, values[v], data);
+                assertEq(abi.decode(ret, (uint256)), values[v], "depositETH return");
+            }
+        }
+        assertEq(address(sol).balance, 0);
+        assertEq(address(huff).balance, 0);
+        assertEq(huff.balanceOf(alice, uint256(uint160(WETH9))), 2 * (1 + 1 ether + LARGE_VALUE));
+    }
+
+    /// Value with no selector, or with a selector cut short, is rejected with empty data on both: no fallback, no
+    /// receive.
+    function test_valueWithoutAFullSelectorReverts() public {
+        bytes[4] memory calls = [bytes(""), hex"f6", hex"f6326f", hex"deadbeef"];
+        for (uint256 i; i < calls.length; i++) {
+            bytes memory ret = _sameValue(alice, 1, calls[i]);
+            assertEq(ret.length, 0);
+            assertEq(address(huff).balance, 0);
         }
     }
 }

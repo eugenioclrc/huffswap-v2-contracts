@@ -52,9 +52,25 @@ abstract contract VaultEquivalence is Test {
         internal
         returns (bool ok, bytes memory ret, Vm.Log[] memory logs)
     {
+        return _callValue(v, from, 0, data);
+    }
+
+    /// _same with ETH attached: `from` holds exactly `value` before each call.
+    function _sameValue(address from, uint256 value, bytes memory data) internal returns (bytes memory ret) {
+        (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _callValue(sol, from, value, data);
+        (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _callValue(huff, from, value, data);
+        _assertSame(okS, retS, logsS, okH, retH, logsH);
+        return retS;
+    }
+
+    function _callValue(HuffSwapVault v, address from, uint256 value, bytes memory data)
+        internal
+        returns (bool ok, bytes memory ret, Vm.Log[] memory logs)
+    {
+        vm.deal(from, value);
         vm.recordLogs();
         vm.prank(from);
-        (ok, ret) = address(v).call(data);
+        (ok, ret) = address(v).call{value: value}(data);
         logs = vm.getRecordedLogs();
     }
 
@@ -145,36 +161,8 @@ contract HuffVaultSliceTest is VaultEquivalence {
 /// The whole Ledger suite on the Huff port.
 contract LedgerTestHuff is LedgerTest {
     function _deployVault() internal override returns (HuffSwapVault) {
+        etchWETH(vm); // the Huff vault's WETH constant is WETH9
         return HuffSwapVault(deployVault(vm));
-    }
-
-    // The BALLS/Huff vault does not have depositETH or WETH() yet (router-free plan, Task 4): skip their tests.
-    function test_depositETHWrapsAndCredits() public override {
-        vm.skip(true);
-    }
-
-    function test_depositETHZeroReverts() public override {
-        vm.skip(true);
-    }
-
-    function test_depositETHWithoutWETHCodeReverts() public override {
-        vm.skip(true);
-    }
-
-    function test_depositETHBubblesWETHRevert() public override {
-        vm.skip(true);
-    }
-
-    function test_depositETHThenSwapAndWithdrawWETH() public override {
-        vm.skip(true);
-    }
-
-    function test_ethOnlyThroughDepositETH() public override {
-        vm.skip(true);
-    }
-
-    function test_WETHGetter() public override {
-        vm.skip(true);
     }
 }
 

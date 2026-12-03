@@ -11,9 +11,8 @@ contract HuffDispatchTest is VaultEquivalence {
     address a = makeAddr("a");
     address b = makeAddr("b");
 
-    /// forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault methodIdentifiers, but depositETH() and WETH(),
-    /// which the port does not have yet
-    function _signatures() internal pure returns (string[27] memory s) {
+    /// forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault methodIdentifiers
+    function _signatures() internal pure returns (string[29] memory s) {
         s[0] = "MINIMUM_LIQUIDITY()";
         s[1] = "addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)";
         s[2] = "addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)";
@@ -41,6 +40,8 @@ contract HuffDispatchTest is VaultEquivalence {
         s[24] = "transfer(address,uint256,uint256)";
         s[25] = "transferFrom(address,address,uint256,uint256)";
         s[26] = "withdraw(address,uint256)";
+        s[27] = "depositETH()";
+        s[28] = "WETH()";
     }
 
     function setUp() public {
@@ -49,7 +50,7 @@ contract HuffDispatchTest is VaultEquivalence {
 
     /// Zero arguments reach the body of every function and give what the reference gives.
     function test_everySelectorReachesItsBody() public {
-        string[27] memory s = _signatures();
+        string[29] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             bytes4 sel = bytes4(keccak256(bytes(s[i])));
             _same(alice, bytes.concat(sel, new bytes(0xa0)));
@@ -58,14 +59,12 @@ contract HuffDispatchTest is VaultEquivalence {
         }
     }
 
-    /// A selector outside the 27 reverts with empty data on both, wherever it lands in the hash table.
+    /// A selector outside the 29 reverts with empty data on both, wherever it lands in the hash table.
     function testFuzz_unknownSelectorRevertsEmpty(bytes4 sel, bytes memory args) public {
-        string[27] memory s = _signatures();
+        string[29] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             vm.assume(sel != bytes4(keccak256(bytes(s[i]))));
         }
-        // the reference has these two, the port not yet
-        vm.assume(sel != bytes4(keccak256("depositETH()")) && sel != bytes4(keccak256("WETH()")));
         bytes memory ret = _same(alice, bytes.concat(sel, args));
         assertEq(ret.length, 0);
         (bool ok, bytes memory data) = address(huff).call(bytes.concat(sel, args));
@@ -89,7 +88,7 @@ contract HuffDispatchTest is VaultEquivalence {
         address[] memory path = new address[](2);
         path[0] = a;
         path[1] = b;
-        c = new bytes[](27);
+        c = new bytes[](29);
         c[0] = abi.encodeCall(IVault.deposit, (a, 1));
         c[1] = abi.encodeCall(IVault.withdraw, (a, 1));
         c[2] = abi.encodeCall(IVault.transfer, (b, 1, 1));
@@ -116,8 +115,10 @@ contract HuffDispatchTest is VaultEquivalence {
         c[23] = abi.encodeCall(IVault.swapExactOutInternal, (path, 1, type(uint256).max, block.timestamp));
         c[24] = abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, type(uint256).max, block.timestamp));
         c[25] = abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, type(uint256).max, b, block.timestamp));
-        // the last one has no arguments: test_oneByteShortRevertsEmptyOnEveryFunction skips it
+        // the last three have no arguments: test_oneByteShortRevertsEmptyOnEveryFunction skips them
         c[26] = abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
+        c[27] = abi.encodeCall(IVault.depositETH, ());
+        c[28] = abi.encodeCall(IVault.WETH, ());
     }
 
     function _dropLastByte(bytes memory d) internal pure returns (bytes memory out) {
@@ -130,7 +131,7 @@ contract HuffDispatchTest is VaultEquivalence {
     /// Solidity's decoder reverts with empty data when calldatasize < 4 + 32 * static arguments; so must Huff.
     function test_oneByteShortRevertsEmptyOnEveryFunction() public {
         bytes[] memory calls = _valid();
-        for (uint256 i; i < calls.length - 1; i++) {
+        for (uint256 i; i < calls.length - 3; i++) {
             bytes memory shortened = _dropLastByte(calls[i]);
             bytes memory ret = _same(alice, shortened);
             assertEq(ret.length, 0, "reference should revert empty");

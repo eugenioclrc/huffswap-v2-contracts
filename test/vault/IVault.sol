@@ -5,12 +5,14 @@ pragma solidity 0.8.25;
 /// through the contract type).
 interface IVault {
     function MINIMUM_LIQUIDITY() external view returns (uint256);
+    function WETH() external view returns (address);
     function addLiquidity(address, address, uint256, uint256, uint256, uint256, uint256) external returns (uint256, uint256, uint256);
     function addLiquidityInternal(address, address, uint256, uint256, uint256, uint256, uint256) external returns (uint256, uint256, uint256);
     function allowance(address, address, uint256) external view returns (uint256);
     function approve(address, uint256, uint256) external returns (bool);
     function balanceOf(address, uint256) external view returns (uint256);
     function deposit(address, uint256) external returns (uint256);
+    function depositETH() external payable returns (uint256);
     function isOperator(address, address) external view returns (bool);
     function oracles(bytes32) external view returns (uint256, uint256);
     function poolId(address, address) external pure returns (bytes32);

@@ -5,13 +5,14 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "../vault/IVault.sol";
-import {FeeOnTransferToken, etchWETH} from "../vault/mocks.sol";
+import {FeeOnTransferToken, WETH9, etchWETH} from "../vault/mocks.sol";
 import {deployVault} from "../Deploy.sol";
 
 /// Performs the SAME random action on the Solidity reference and on the Huff port and records the first
 /// difference in success, return or revert data, or vault logs (the handler never reverts: a mismatch
 /// is only visible through `failure`). Both vaults share the tokens, so every wallet pull is funded twice.
-/// Four tokens: three plain ones and a fee-on-transfer one; pools exist for every pair of them.
+/// Four tokens: two plain ones, the WETH both vaults wrap into (so depositETH feeds the same ledger and pools as
+/// any token) and a fee-on-transfer one; pools exist for every pair of them.
 contract EquivalenceHandler is Test {
     HuffSwapVault public sol;
     HuffSwapVault public huff;
@@ -28,6 +29,10 @@ contract EquivalenceHandler is Test {
     constructor(HuffSwapVault sol_, HuffSwapVault huff_) {
         (sol, huff) = (sol_, huff_);
         for (uint256 i; i < 4; i++) {
+            if (i == 2) {
+                tokens[i] = MockERC20(WETH9); // already etched, no initialize
+                continue;
+            }
             MockERC20 t = i == 3 ? MockERC20(address(new FeeOnTransferToken())) : new MockERC20();
             t.initialize("T", "T", 18);
             tokens[i] = t;
@@ -93,20 +98,26 @@ contract EquivalenceHandler is Test {
         if (bytes(failure).length == 0) failure = string.concat(op, ": ", why);
     }
 
-    function _call(HuffSwapVault v, address from, bytes memory data)
+    function _call(HuffSwapVault v, address from, uint256 value, bytes memory data)
         private
         returns (bool ok, bytes memory ret, Vm.Log[] memory logs)
     {
+        vm.deal(from, value);
         vm.recordLogs();
         vm.prank(from);
-        (ok, ret) = address(v).call(data);
+        (ok, ret) = address(v).call{value: value}(data);
         logs = vm.getRecordedLogs();
     }
 
     /// The same call on both vaults; records success, return data and vault logs differences.
     function _both(string memory op, address from, bytes memory data) internal {
-        (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _call(sol, from, data);
-        (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _call(huff, from, data);
+        _bothValue(op, from, 0, data);
+    }
+
+    /// _both with ETH attached: `from` holds exactly `value` before each call.
+    function _bothValue(string memory op, address from, uint256 value, bytes memory data) internal {
+        (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _call(sol, from, value, data);
+        (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _call(huff, from, value, data);
         calls[keccak256(abi.encode(op, okS))]++;
         if (okS != okH) return _fail(op, "success differs");
         if (keccak256(retS) != keccak256(retH)) return _fail(op, "return or revert data differs");
@@ -440,6 +451,15 @@ contract EquivalenceHandler is Test {
         );
     }
 
+    // ------------------------------------------------------------ ETH
+
+    /// wraps ETH into the WETH balance: nothing one time in eight (InsufficientInputAmount()), otherwise a round
+    /// amount or any bounded one
+    function depositETH(uint8 who, uint256 raw) external {
+        uint256 value = raw % 8 == 0 ? 0 : _pull(raw);
+        _bothValue("depositETH", _actor(who), value, abi.encodeCall(IVault.depositETH, ()));
+    }
+
     // ------------------------------------------------------------ environment
 
     /// tokens sent straight to both vaults: nobody owns them
@@ -472,7 +492,7 @@ contract VaultEquivalenceInvariant is Test {
 
     /// how often each action succeeded and reverted, to see that the campaign reaches every path
     function afterInvariant() public {
-        string[18] memory ops = [
+        string[19] memory ops = [
             "deposit",
             "withdraw",
             "transfer",
@@ -490,7 +510,8 @@ contract VaultEquivalenceInvariant is Test {
             "swapExactOutInternal",
             "swapExactOut",
             "swapExactOutToInternal",
-            "swapExactOutFromInternal"
+            "swapExactOutFromInternal",
+            "depositETH"
         ];
         for (uint256 i; i < ops.length; i++) {
             emit log_named_uint(string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));
