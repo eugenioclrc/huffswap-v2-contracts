@@ -26,8 +26,8 @@ One contract holds every token. Each pool is a storage record in it instead of a
   - Swaps, exact output, with `amountOut`, `amountInMax` and a deadline, each returning the `amountIn` it charged: `swapExactOut` (wallet to wallet), `swapExactOutInternal`, `swapExactOutToInternal` and `swapExactOutFromInternal`, the mirror of the exact-input four. The path is walked from the last pool to the first, and each hop is quoted on the pool as the hop after it left it, so a path that repeats a pool stays consistent (Router02 quotes every hop on the reserves it starts from).
   - Liquidity, with router-style optimal amounts, mins and a deadline: `addLiquidity` / `removeLiquidity` use the caller's wallet (tokens pulled and sent); `addLiquidityInternal` / `removeLiquidityInternal` use the internal balance. All four take the two tokens sorted (`token0 < token1`, as in `poolId`, and `token0` not zero) and revert `UnsortedTokens` otherwise: Router02 sorts `tokenA` and `tokenB` itself, while the vault leaves the sorting to the caller.
 - **ETH:** `depositETH()` is the only function that takes ETH: it wraps `msg.value` into WETH and credits it to the caller's internal balance, and reverts `InsufficientInputAmount` when nothing is sent. Nothing sends ETH out and there is no `receive`: to get ETH, `withdraw` WETH and unwrap it. `WETH()` returns the token it wraps into: a constructor argument of the Solidity vault, and a constant of the BALLS/Huff vault (mainnet WETH9 by default, `hnc -e cancun -c WETH=0x... -b src/Vault.huff` for another chain, with `-b` after `-c`, as in `template.huff`).
-- **Events:** `Transfer` (ERC-6909) only for `deposit`, `depositETH`, `withdraw`, `transfer`, `transferFrom`, LP share mints and burns, and the unpaired rest a wallet `addLiquidity` credits (see [Token support](#token-support)). Balance moves between a user and a pool (add, remove, swap) are carried by `Mint`, `Burn` and `Swap` instead. That saves two `Transfer` logs per `swapInternal` (the input debited from the caller's internal balance and the output credited to it), one per `swapToInternal` (the output credited) and one per `swapFromInternal` (the input debited), and the same for the exact-output variants; `swapExactIn` and `swapExactOut` move no internal balance, so they have none to save. The exact-output swaps emit their `Sync` and `Swap` logs from the last pool to the first. `addLiquidityInternal` and `removeLiquidityInternal` save two each (the two token balances). An indexer must read `Mint`, `Burn` and `Swap` too.
-- **Reentrancy:** every function that writes takes a lock in transient storage, except the four that only touch the ledger (`transfer`, `transferFrom`, `approve`, `setOperator`): they make no external call and touch neither pools nor `totalSupply`, so running one from a token hook during a locked call is harmless. The pool functions with no external call (`addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal`, `swapExactOutInternal`) keep the check: one of them inside a wallet `addLiquidity`'s pull would change the reserves that call has already read. An exact-output swap from a wallet pulls its input after it has written the pools, because the amount is only known then; a token that re-enters from that pull can reach only the four ledger functions, and the vault stays solvent.
+- **Events:** `Transfer` (ERC-6909) only for `deposit`, `depositETH`, `withdraw`, `transfer`, `transferFrom`, LP share mints and burns, and the unpaired rest a wallet `addLiquidity` credits (see [Token support](#token-support)). Balance moves between a user and a pool (add, remove, swap) are carried by `Mint`, `Burn` and `Swap` instead. That saves two `Transfer` logs per `swapInternal` (the input debited from the caller's internal balance and the output credited to it), one per `swapToInternal` (the output credited) and one per `swapFromInternal` (the input debited), and the same for the exact-output variants; `swapExactIn` and `swapExactOut` move no internal balance, so they have none to save. The exact-output swaps emit their `Sync` and `Swap` logs from the last pool to the first. `addLiquidityInternal` and `removeLiquidityInternal` save two each (the two token balances). An indexer must read `Mint`, `Burn` and `Swap` too. This departs from ERC-6909, which requires a `Transfer` whenever a balance is created or destroyed: a deliberate trade of the standard's logs for gas.
+- **Reentrancy:** every function that writes takes a lock in transient storage, except the four that only touch the ledger (`transfer`, `transferFrom`, `approve`, `setOperator`): they make no external call and touch neither pools nor `totalSupply`, so running one from a token hook during a locked call is harmless. The pool functions with no external call (`addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal`, `swapExactOutInternal`) keep the check: one of them inside a wallet `addLiquidity`'s pull would change the reserves that call has already read. An exact-output swap from a wallet pulls its input after it has written the pools, because the amount is only known then; a token that re-enters from that pull can reach only the four ledger functions, and the vault stays solvent. The deadline is checked before the lock, so an expired call reverts `Expired()` even inside a locked call or a static call.
 
 ## Provenance
 
@@ -82,42 +82,42 @@ How each figure is taken:
 
 | Action | Uniswap V2 core | Uniswap V2 + Router02 | HuffSwap vault (Solidity) | HuffSwap vault (BALLS/Huff) |
 |---|---:|---:|---:|---:|
-| Swap, 1 hop, wallet to wallet (vault: `swapExactIn`) | 69,324 (refund 2,800) | 82,204 (refund 2,800) | 62,837 | 59,003 |
-| Swap, 1 hop, internal balances (`swapInternal`) | n/a | n/a | 37,982 | 33,955 |
-| Swap, 1 hop, wallet in, internal out (`swapToInternal`) | n/a | n/a | 52,400 | 48,496 |
-| Swap, 1 hop, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 48,419 | 44,643 |
-| Swap, 2 hops, wallet to wallet (vault: `swapExactIn`) | 122,848 (refund 5,600) | 140,153 (refund 5,600) | 85,107 | 78,915 |
-| Swap, 2 hops, internal balances (`swapInternal`) | n/a | n/a | 60,252 | 53,867 |
-| Swap, 2 hops, wallet in, internal out (`swapToInternal`) | n/a | n/a | 74,670 | 68,408 |
-| Swap, 2 hops, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 70,689 | 64,555 |
-| Swap, 1 hop, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 82,213 (refund 2,800) | 62,718 | 58,978 |
-| Swap, 1 hop, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 37,988 | 34,015 |
-| Swap, 1 hop, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 52,280 | 48,474 |
-| Swap, 1 hop, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 48,404 | 44,624 |
-| Swap, 2 hops, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 140,218 (refund 5,600) | 84,925 | 78,885 |
-| Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 60,195 | 53,922 |
-| Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 74,487 | 68,381 |
-| Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 70,611 | 64,531 |
-| Add liquidity, from the wallet (`addLiquidity`) | n/a | 103,403 (refund 2,800) | 78,790 | 75,171 |
-| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 49,871 | 46,265 |
-| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 123,396 (refund 22,700) | 69,478 | 66,973 |
-| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,909 | 45,991 |
-| `deposit` | n/a | n/a | 31,289 | 30,414 |
+| Swap, 1 hop, wallet to wallet (vault: `swapExactIn`) | 69,324 (refund 2,800) | 82,204 (refund 2,800) | 62,360 | 58,996 |
+| Swap, 1 hop, internal balances (`swapInternal`) | n/a | n/a | 37,505 | 33,955 |
+| Swap, 1 hop, wallet in, internal out (`swapToInternal`) | n/a | n/a | 51,923 | 48,489 |
+| Swap, 1 hop, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 47,942 | 44,643 |
+| Swap, 2 hops, wallet to wallet (vault: `swapExactIn`) | 122,848 (refund 5,600) | 140,153 (refund 5,600) | 84,149 | 78,908 |
+| Swap, 2 hops, internal balances (`swapInternal`) | n/a | n/a | 59,294 | 53,867 |
+| Swap, 2 hops, wallet in, internal out (`swapToInternal`) | n/a | n/a | 73,712 | 68,401 |
+| Swap, 2 hops, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 69,731 | 64,555 |
+| Swap, 1 hop, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 82,213 (refund 2,800) | 62,172 | 58,971 |
+| Swap, 1 hop, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 37,442 | 34,015 |
+| Swap, 1 hop, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 51,734 | 48,467 |
+| Swap, 1 hop, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 47,858 | 44,624 |
+| Swap, 2 hops, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 140,218 (refund 5,600) | 83,829 | 78,878 |
+| Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 59,099 | 53,922 |
+| Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 73,391 | 68,374 |
+| Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 69,515 | 64,531 |
+| Add liquidity, from the wallet (`addLiquidity`) | n/a | 103,403 (refund 2,800) | 78,344 | 75,105 |
+| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 49,442 | 46,225 |
+| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 123,396 (refund 22,700) | 69,482 | 66,938 |
+| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,913 | 45,956 |
+| `deposit` | n/a | n/a | 31,289 | 30,400 |
 | `withdraw` | n/a | n/a | 27,123 | 26,464 |
 
 **In short** (default build, Uniswap V2 net of its refunds; each range runs from the Solidity vault, at the low end, to the BALLS/Huff vault):
 
-- A swap through the vault costs 5.5% to 11.3% less than V2 core for one hop wallet to wallet, 27.4% to 32.7% less for two hops, and 42.9% to 54.1% less from internal balances.
-- An exact-output swap costs what the exact-input swap on the same path costs, give or take 183 gas, and, wallet to wallet (`swapExactOut`), 21.0% to 41.4% less than Router02's `swapTokensForExactTokens`.
-- Liquidity from the wallet costs 21.7% to 33.5% less than through Router02, and the BALLS/Huff vault costs less than the Solidity vault in every row.
+- A swap through the vault costs 6.3% to 11.3% less than V2 core for one hop wallet to wallet, 28.2% to 32.7% less for two hops, and 43.6% to 54.1% less from internal balances.
+- An exact-output swap costs what the exact-input swap on the same path costs, give or take 321 gas, and, wallet to wallet (`swapExactOut`), 21.7% to 41.4% less than Router02's `swapTokensForExactTokens`.
+- Liquidity from the wallet costs 22.1% to 33.5% less than through Router02, and the BALLS/Huff vault costs less than the Solidity vault in every row.
 
 In detail (each pair of figures is Solidity / BALLS/Huff, and Uniswap V2 is taken net of its refund):
 
-- **Wallet to wallet, the vault costs less, with no deposit.** One hop costs 62,837 / 59,003 gas, against 66,524 on V2 core and 79,404 through Router02: 5.5% / 11.3% less than core, 20.9% / 25.7% less than Router02.
-- **Extra hops are cheap.** The second hop adds 22,270 / 19,912 gas, against 50,724 on V2 core: between pools the tokens stay in the vault, with no token transfer and no call to another pair. Two hops cost 85,107 / 78,915, against 117,248 on core (27.4% / 32.7% less).
-- **Internal balances save the most.** `swapInternal` costs 37,982 / 33,955 for one hop (42.9% / 49.0% less than core) and 60,252 / 53,867 for two (48.6% / 54.1% less). It spends a balance deposited before: in this bench a `deposit` costs 31,289 / 30,414 and a `withdraw` 27,123 / 26,464. An internal swap saves 24,855 / 25,048 against `swapExactIn`, so for a balance that already exists, as in this bench, the deposit and the withdraw are paid back from the third swap on. A first deposit into an empty balance costs more. Internal balances suit traders who keep funds in the vault, such as arbitrage bots.
-- **Exact output costs the same as exact input.** Across the sixteen vault figures of the table, an exact-output swap costs between 183 gas less and 60 gas more than the exact-input swap on the same path and route (wallet, internal, mixed). Against Router02's `swapTokensForExactTokens`, 79,413 for one hop and 134,618 for two (net of refund), `swapExactOut` costs 62,718 / 58,978 and 84,925 / 78,885: 21.0% / 25.7% and 36.9% / 41.4% less.
-- **Liquidity.** From the wallet, `addLiquidity` costs 78,790 / 75,171 against 100,603 through Router02 (21.7% / 25.3% less), and `removeLiquidity` 69,478 / 66,973 against 100,696 (31.0% / 33.5% less).
+- **Wallet to wallet, the vault costs less, with no deposit.** One hop costs 62,360 / 58,996 gas, against 66,524 on V2 core and 79,404 through Router02: 6.3% / 11.3% less than core, 21.5% / 25.7% less than Router02.
+- **Extra hops are cheap.** The second hop adds 21,789 / 19,912 gas, against 50,724 on V2 core: between pools the tokens stay in the vault, with no token transfer and no call to another pair. Two hops cost 84,149 / 78,908, against 117,248 on core (28.2% / 32.7% less).
+- **Internal balances save the most.** `swapInternal` costs 37,505 / 33,955 for one hop (43.6% / 49.0% less than core) and 59,294 / 53,867 for two (49.4% / 54.1% less). It spends a balance deposited before: in this bench a `deposit` costs 31,289 / 30,400 and a `withdraw` 27,123 / 26,464. An internal swap saves 24,855 / 25,041 against `swapExactIn`, so for a balance that already exists, as in this bench, the deposit and the withdraw are paid back from the third swap on. A first deposit into an empty balance costs more. Internal balances suit traders who keep funds in the vault, such as arbitrage bots.
+- **Exact output costs the same as exact input.** Across the sixteen vault figures of the table, an exact-output swap costs between 321 gas less and 60 gas more than the exact-input swap on the same path and route (wallet, internal, mixed). Against Router02's `swapTokensForExactTokens`, 79,413 for one hop and 134,618 for two (net of refund), `swapExactOut` costs 62,172 / 58,971 and 83,829 / 78,878: 21.7% / 25.7% and 37.7% / 41.4% less.
+- **Liquidity.** From the wallet, `addLiquidity` costs 78,344 / 75,105 against 100,603 through Router02 (22.1% / 25.3% less), and `removeLiquidity` 69,482 / 66,938 against 100,696 (31.0% / 33.5% less).
 
 <details>
 <summary>The same table, via-IR build</summary>
@@ -126,28 +126,28 @@ In detail (each pair of figures is Solidity / BALLS/Huff, and Uniswap V2 is take
 
 | Action | Uniswap V2 core | Uniswap V2 + Router02 | HuffSwap vault (Solidity) | HuffSwap vault (BALLS/Huff) |
 |---|---:|---:|---:|---:|
-| Swap, 1 hop, wallet to wallet (vault: `swapExactIn`) | 68,773 (refund 2,800) | 81,498 (refund 2,800) | 61,231 | 58,334 |
-| Swap, 1 hop, internal balances (`swapInternal`) | n/a | n/a | 36,912 | 33,851 |
-| Swap, 1 hop, wallet in, internal out (`swapToInternal`) | n/a | n/a | 50,540 | 47,980 |
-| Swap, 1 hop, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 47,377 | 44,386 |
-| Swap, 2 hops, wallet to wallet (vault: `swapExactIn`) | 121,849 (refund 5,600) | 139,196 (refund 5,600) | 82,857 | 78,223 |
-| Swap, 2 hops, internal balances (`swapInternal`) | n/a | n/a | 58,538 | 53,740 |
-| Swap, 2 hops, wallet in, internal out (`swapToInternal`) | n/a | n/a | 72,166 | 67,869 |
-| Swap, 2 hops, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 69,003 | 64,275 |
-| Swap, 1 hop, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 81,506 (refund 2,800) | 61,027 | 58,288 |
-| Swap, 1 hop, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 36,824 | 33,911 |
-| Swap, 1 hop, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 50,520 | 47,958 |
-| Swap, 1 hop, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 47,088 | 44,367 |
-| Swap, 2 hops, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 139,260 (refund 5,600) | 82,655 | 78,172 |
-| Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 58,452 | 53,795 |
-| Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 72,148 | 67,842 |
-| Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 68,716 | 64,251 |
-| Add liquidity, from the wallet (`addLiquidity`) | n/a | 102,626 (refund 2,800) | 77,149 | 74,405 |
-| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 49,309 | 46,345 |
-| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 122,995 (refund 22,700) | 68,632 | 66,640 |
-| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,209 | 46,081 |
-| `deposit` | n/a | n/a | 30,583 | 30,052 |
-| `withdraw` | n/a | n/a | 27,261 | 26,369 |
+| Swap, 1 hop, wallet to wallet (vault: `swapExactIn`) | 68,773 (refund 2,800) | 81,498 (refund 2,800) | 60,937 | 58,327 |
+| Swap, 1 hop, internal balances (`swapInternal`) | n/a | n/a | 36,612 | 33,851 |
+| Swap, 1 hop, wallet in, internal out (`swapToInternal`) | n/a | n/a | 50,243 | 47,973 |
+| Swap, 1 hop, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 47,083 | 44,386 |
+| Swap, 2 hops, wallet to wallet (vault: `swapExactIn`) | 121,849 (refund 5,600) | 139,196 (refund 5,600) | 82,244 | 78,216 |
+| Swap, 2 hops, internal balances (`swapInternal`) | n/a | n/a | 57,919 | 53,740 |
+| Swap, 2 hops, wallet in, internal out (`swapToInternal`) | n/a | n/a | 71,550 | 67,862 |
+| Swap, 2 hops, internal in, wallet out (`swapFromInternal`) | n/a | n/a | 68,390 | 64,275 |
+| Swap, 1 hop, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 81,506 (refund 2,800) | 60,691 | 58,281 |
+| Swap, 1 hop, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 36,482 | 33,911 |
+| Swap, 1 hop, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 50,175 | 47,951 |
+| Swap, 1 hop, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 46,758 | 44,367 |
+| Swap, 2 hops, exact output, wallet to wallet (vault: `swapExactOut`) | n/a | 139,260 (refund 5,600) | 81,955 | 78,165 |
+| Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 57,746 | 53,795 |
+| Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 71,439 | 67,835 |
+| Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 68,022 | 64,251 |
+| Add liquidity, from the wallet (`addLiquidity`) | n/a | 102,626 (refund 2,800) | 76,864 | 74,339 |
+| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 48,996 | 46,305 |
+| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 122,995 (refund 22,700) | 68,645 | 66,605 |
+| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,222 | 46,046 |
+| `deposit` | n/a | n/a | 30,599 | 30,038 |
+| `withdraw` | n/a | n/a | 27,268 | 26,369 |
 
 </details>
 
@@ -159,7 +159,7 @@ forge test --mt test_gasEveryFunction -vv
 
 It prints one row per function for each implementation (`VaultGasTest` is the Solidity vault, `VaultGasTestHuff` the BALLS/Huff one). How each figure is taken:
 
-- A figure is the `CALL` into the vault alone, made from assembly with the same calldata for both implementations, without the 21,000 base cost or calldata. The table above goes through the bot's Solidity helpers, which cost a little more: `swapExactIn`, one hop, Solidity vault, default build, costs 62,006 here and 62,837 above.
+- A figure is the `CALL` into the vault alone, made from assembly with the same calldata for both implementations, without the 21,000 base cost or calldata. The table above goes through the bot's Solidity helpers, which cost a little more: `swapExactIn`, one hop, Solidity vault, default build, costs 61,529 here and 62,360 above.
 - The same bot makes every call on the same pools, and each row replays the same state from a snapshot. Every row starts cold: the vault, the tokens and every slot are touched for the first time in the transaction.
 - Swaps and liquidity changes run 12 seconds after the pool's last update, so they pay the TWAP write, unless the row says "same block".
 - Swaps go from token A to token B (`zeroForOne`) unless the row says otherwise. The other direction costs 10 gas more per hop in both vaults (in the BALLS/Huff vault, one jump), except in the via-IR Solidity build, where it costs 38 more per hop.
@@ -167,70 +167,70 @@ It prints one row per function for each implementation (`VaultGasTest` is the So
 
 The Solidity vault is measured in two builds, both solc 0.8.25 with the optimizer at 1,000,000 runs: the default one, with the command above, and via-IR, with `FOUNDRY_PROFILE=ir forge test --mp 'test/vault/{Vault.gas,HuffSwap}.t.sol' --mt test_gasEveryFunction -vv` (`--mp` keeps the via-IR compile to the gas tests). Each run measures both vaults, and the table keeps the two runs apart: after the function name, the first four columns come from the default run and the last four from the via-IR run. Δ is the Solidity figure minus the BALLS/Huff figure of the same run, and % is that Δ over the Solidity figure.
 
-A run also compiles the bench contracts and the mock tokens with its own settings. The BALLS/Huff vault is the same code in both runs, yet it measures differently: in the default run it costs 4 gas less on the rows that don't call a token, and 196 to 820 gas more on those that do, except `depositETH`, which calls the WETH contract and costs 176 gas less. Within a run, both vaults make the same token calls at the same cost and are measured by the same code, so a Δ doesn't include this shift. Figures from different runs don't compare. To compare the two Solidity builds, compare their Δs: the build with the smaller Δ is the cheaper one, by the difference. On `withdraw`, for example, the Solidity columns read 26,852 and 26,889, but the port saves 659 against the default build and 892 against via-IR, so the default build is the cheaper one, by 233 gas.
+A run also compiles the bench contracts and the mock tokens with its own settings. The BALLS/Huff vault is the same code in both runs, yet it measures differently: in the default run it costs 4 gas less on the rows that don't call a token, and 196 to 820 gas more on those that do, except `depositETH`, which calls the WETH contract and costs 176 gas less. Within a run, both vaults make the same token calls at the same cost and are measured by the same code, so a Δ doesn't include this shift. Figures from different runs don't compare. To compare the two Solidity builds, compare their Δs: the build with the smaller Δ is the cheaper one, by the difference. On `withdraw`, for example, the Solidity columns read 26,852 and 26,896, but the port saves 659 against the default build and 899 against via-IR, so the default build is the cheaper one, by 240 gas.
 
 In short:
 
-- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 8.1% to 8.5% on `swapInternal` and `swapExactOutInternal` (10.8% to 11.5% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.9% on the other functions that write, and 1.9% to 15.6% on the views. Against the default build it saves 10.6% to 10.8% on `swapInternal` and `swapExactOutInternal` (14.1% to 15.3% on `swapInternal` in the same block), 1.4% to 8.8% on the other functions that write, and 3.6% to 10.2% on the views.
-- **via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`, and on three of the ten views.** On those three functions and on the seven other views (`allowance`, `isOperator`, `totalSupply`, `pools`, `oracles`, `MINIMUM_LIQUIDITY` and `WETH`) the default build is the cheaper one; against it the port saves 659 gas (2.5%) on `withdraw`, 559 gas (1.4%) on `depositETH`, 1,444 gas (5.9%) on `transferFrom` and 119 to 427 gas (3.6% to 7.9%) on those views.
-- **The BALLS/Huff runtime is larger** than both Solidity builds: 18,067 bytes, against 14,636 (default) and 11,784 (via-IR).
+- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 6.9% to 7.8% on `swapInternal` and `swapExactOutInternal` (9.7% to 10.0% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.4% on the other functions that write, and 2.1% to 15.8% on the views. Against the default build it saves 8.9% to 9.7% on `swapInternal` and `swapExactOutInternal` (12.5% to 13.1% on `swapInternal` in the same block), 1.4% to 7.5% on the other functions that write, and 3.6% to 10.2% on the views.
+- **via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`, and on three of the ten views.** On those three functions and on the seven other views (`allowance`, `isOperator`, `totalSupply`, `pools`, `oracles`, `MINIMUM_LIQUIDITY` and `WETH`) the default build is the cheaper one; against it the port saves 659 gas (2.5%) on `withdraw`, 565 gas (1.4%) on `depositETH`, 1,381 gas (5.7%) on `transferFrom` and 119 to 427 gas (3.6% to 7.9%) on those views.
+- **The BALLS/Huff runtime is larger** than both Solidity builds: 17,893 bytes, against 14,480 (default) and 12,420 (via-IR).
 
 | Function | Solidity (default) | BALLS/Huff (default run) | Δ vs default | % | Solidity (via-IR) | BALLS/Huff (via-IR run) | Δ vs via-IR | % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `swapInternal`, 1 hop | 37,181 | 33,154 | 4,027 | 10.8% | 36,219 | 33,158 | 3,061 | 8.5% |
-| `swapInternal`, 2 hops | 59,299 | 52,914 | 6,385 | 10.8% | 57,716 | 52,918 | 4,798 | 8.3% |
-| `swapInternal`, 1 hop, B to A | 37,191 | 33,164 | 4,027 | 10.8% | 36,257 | 33,168 | 3,089 | 8.5% |
-| `swapInternal`, 2 hops, C to A | 59,319 | 52,934 | 6,385 | 10.8% | 57,792 | 52,938 | 4,854 | 8.4% |
-| `swapInternal`, 1 hop, same block (no TWAP write) | 26,828 | 23,046 | 3,782 | 14.1% | 25,839 | 23,050 | 2,789 | 10.8% |
-| `swapInternal`, 2 hops, same block | 38,593 | 32,698 | 5,895 | 15.3% | 36,956 | 32,702 | 4,254 | 11.5% |
-| `swapExactIn`, 1 hop | 62,006 | 58,172 | 3,834 | 6.2% | 60,461 | 57,564 | 2,897 | 4.8% |
-| `swapExactIn`, 2 hops | 84,124 | 77,932 | 6,192 | 7.4% | 81,958 | 77,324 | 4,634 | 5.7% |
-| `swapToInternal`, 1 hop | 51,599 | 47,695 | 3,904 | 7.6% | 49,847 | 47,287 | 2,560 | 5.1% |
-| `swapToInternal`, 2 hops | 73,717 | 67,455 | 6,262 | 8.5% | 71,344 | 67,047 | 4,297 | 6.0% |
-| `swapFromInternal`, 1 hop | 47,588 | 43,812 | 3,776 | 7.9% | 46,607 | 43,616 | 2,991 | 6.4% |
-| `swapFromInternal`, 2 hops | 69,706 | 63,572 | 6,134 | 8.8% | 68,104 | 63,376 | 4,728 | 6.9% |
-| `swapExactOutInternal`, 1 hop | 37,186 | 33,213 | 3,973 | 10.7% | 36,130 | 33,217 | 2,913 | 8.1% |
-| `swapExactOutInternal`, 2 hops | 59,241 | 52,968 | 6,273 | 10.6% | 57,629 | 52,972 | 4,657 | 8.1% |
-| `swapExactOut`, 1 hop | 61,886 | 58,146 | 3,740 | 6.0% | 60,277 | 57,538 | 2,739 | 4.5% |
-| `swapExactOut`, 2 hops | 83,941 | 77,901 | 6,040 | 7.2% | 81,776 | 77,293 | 4,483 | 5.5% |
-| `swapExactOutToInternal`, 1 hop | 51,478 | 47,672 | 3,806 | 7.4% | 49,826 | 47,264 | 2,562 | 5.1% |
-| `swapExactOutToInternal`, 2 hops | 73,533 | 67,427 | 6,106 | 8.3% | 71,325 | 67,019 | 4,306 | 6.0% |
-| `swapExactOutFromInternal`, 1 hop | 47,572 | 43,792 | 3,780 | 7.9% | 46,317 | 43,596 | 2,721 | 5.9% |
-| `swapExactOutFromInternal`, 2 hops | 69,627 | 63,547 | 6,080 | 8.7% | 67,816 | 63,351 | 4,465 | 6.6% |
-| `addLiquidity` | 78,339 | 74,720 | 3,619 | 4.6% | 76,644 | 73,900 | 2,744 | 3.6% |
-| `addLiquidityInternal` | 49,430 | 45,824 | 3,606 | 7.3% | 48,792 | 45,828 | 2,964 | 6.1% |
-| `removeLiquidity` | 69,071 | 66,566 | 2,505 | 3.6% | 68,162 | 66,170 | 1,992 | 2.9% |
-| `removeLiquidityInternal` | 48,513 | 45,595 | 2,918 | 6.0% | 47,727 | 45,599 | 2,128 | 4.5% |
-| `deposit` | 31,014 | 30,139 | 875 | 2.8% | 30,262 | 29,731 | 531 | 1.8% |
-| `withdraw` | 26,852 | 26,193 | 659 | 2.5% | 26,889 | 25,997 | 892 | 3.3% |
-| `depositETH` | 40,850 | 40,291 | 559 | 1.4% | 41,295 | 40,467 | 828 | 2.0% |
-| `transfer` | 16,295 | 15,484 | 811 | 5.0% | 16,062 | 15,488 | 574 | 3.6% |
-| `transferFrom` (spends an allowance) | 24,319 | 22,875 | 1,444 | 5.9% | 24,530 | 22,879 | 1,651 | 6.7% |
-| `approve` (new allowance) | 27,604 | 27,146 | 458 | 1.7% | 27,483 | 27,150 | 333 | 1.2% |
-| `setOperator` (new operator) | 27,186 | 26,759 | 427 | 1.6% | 27,141 | 26,763 | 378 | 1.4% |
-| Runtime bytecode (bytes) | 14,636 | 18,067 | -3,431 | -23.4% | 11,784 | 18,067 | -6,283 | -53.3% |
+| `swapInternal`, 1 hop | 36,704 | 33,154 | 3,550 | 9.7% | 35,919 | 33,158 | 2,761 | 7.7% |
+| `swapInternal`, 2 hops | 58,341 | 52,914 | 5,427 | 9.3% | 57,097 | 52,918 | 4,179 | 7.3% |
+| `swapInternal`, 1 hop, B to A | 36,714 | 33,164 | 3,550 | 9.7% | 35,957 | 33,168 | 2,789 | 7.8% |
+| `swapInternal`, 2 hops, C to A | 58,361 | 52,934 | 5,427 | 9.3% | 57,173 | 52,938 | 4,235 | 7.4% |
+| `swapInternal`, 1 hop, same block (no TWAP write) | 26,351 | 23,046 | 3,305 | 12.5% | 25,539 | 23,050 | 2,489 | 9.7% |
+| `swapInternal`, 2 hops, same block | 37,635 | 32,698 | 4,937 | 13.1% | 36,337 | 32,702 | 3,635 | 10.0% |
+| `swapExactIn`, 1 hop | 61,529 | 58,165 | 3,364 | 5.5% | 60,167 | 57,557 | 2,610 | 4.3% |
+| `swapExactIn`, 2 hops | 83,166 | 77,925 | 5,241 | 6.3% | 81,345 | 77,317 | 4,028 | 5.0% |
+| `swapToInternal`, 1 hop | 51,122 | 47,688 | 3,434 | 6.7% | 49,550 | 47,280 | 2,270 | 4.6% |
+| `swapToInternal`, 2 hops | 72,759 | 67,448 | 5,311 | 7.3% | 70,728 | 67,040 | 3,688 | 5.2% |
+| `swapFromInternal`, 1 hop | 47,111 | 43,812 | 3,299 | 7.0% | 46,313 | 43,616 | 2,697 | 5.8% |
+| `swapFromInternal`, 2 hops | 68,748 | 63,572 | 5,176 | 7.5% | 67,491 | 63,376 | 4,115 | 6.1% |
+| `swapExactOutInternal`, 1 hop | 36,640 | 33,213 | 3,427 | 9.4% | 35,788 | 33,217 | 2,571 | 7.2% |
+| `swapExactOutInternal`, 2 hops | 58,145 | 52,968 | 5,177 | 8.9% | 56,923 | 52,972 | 3,951 | 6.9% |
+| `swapExactOut`, 1 hop | 61,340 | 58,139 | 3,201 | 5.2% | 59,941 | 57,531 | 2,410 | 4.0% |
+| `swapExactOut`, 2 hops | 82,845 | 77,894 | 4,951 | 6.0% | 81,076 | 77,286 | 3,790 | 4.7% |
+| `swapExactOutToInternal`, 1 hop | 50,932 | 47,665 | 3,267 | 6.4% | 49,481 | 47,257 | 2,224 | 4.5% |
+| `swapExactOutToInternal`, 2 hops | 72,437 | 67,420 | 5,017 | 6.9% | 70,616 | 67,012 | 3,604 | 5.1% |
+| `swapExactOutFromInternal`, 1 hop | 47,026 | 43,792 | 3,234 | 6.9% | 45,987 | 43,596 | 2,391 | 5.2% |
+| `swapExactOutFromInternal`, 2 hops | 68,531 | 63,547 | 4,984 | 7.3% | 67,122 | 63,351 | 3,771 | 5.6% |
+| `addLiquidity` | 77,893 | 74,654 | 3,239 | 4.2% | 76,359 | 73,834 | 2,525 | 3.3% |
+| `addLiquidityInternal` | 49,001 | 45,784 | 3,217 | 6.6% | 48,479 | 45,788 | 2,691 | 5.6% |
+| `removeLiquidity` | 69,075 | 66,531 | 2,544 | 3.7% | 68,175 | 66,135 | 2,040 | 3.0% |
+| `removeLiquidityInternal` | 48,517 | 45,560 | 2,957 | 6.1% | 47,740 | 45,564 | 2,176 | 4.6% |
+| `deposit` | 31,014 | 30,125 | 889 | 2.9% | 30,278 | 29,717 | 561 | 1.9% |
+| `withdraw` | 26,852 | 26,193 | 659 | 2.5% | 26,896 | 25,997 | 899 | 3.3% |
+| `depositETH` | 40,850 | 40,285 | 565 | 1.4% | 41,314 | 40,461 | 853 | 2.1% |
+| `transfer` | 16,295 | 15,484 | 811 | 5.0% | 16,068 | 15,488 | 580 | 3.6% |
+| `transferFrom` (spends an allowance) | 24,256 | 22,875 | 1,381 | 5.7% | 24,454 | 22,879 | 1,575 | 6.4% |
+| `approve` (new allowance) | 27,604 | 27,146 | 458 | 1.7% | 27,492 | 27,150 | 342 | 1.2% |
+| `setOperator` (new operator) | 27,186 | 26,759 | 427 | 1.6% | 27,156 | 26,763 | 393 | 1.4% |
+| Runtime bytecode (bytes) | 14,480 | 17,893 | -3,413 | -23.6% | 12,420 | 17,893 | -5,473 | -44.1% |
 
 <details>
 <summary>View functions</summary>
 
 | Function | Solidity (default) | BALLS/Huff (default run) | Δ vs default | % | Solidity (via-IR) | BALLS/Huff (via-IR run) | Δ vs via-IR | % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `balanceOf` | 5,248 | 4,965 | 283 | 5.4% | 5,064 | 4,969 | 95 | 1.9% |
-| `allowance` | 5,419 | 4,992 | 427 | 7.9% | 5,449 | 4,996 | 453 | 8.3% |
-| `isOperator` | 5,344 | 4,971 | 373 | 7.0% | 5,617 | 4,975 | 642 | 11.4% |
-| `totalSupply` | 5,134 | 4,886 | 248 | 4.8% | 5,454 | 4,890 | 564 | 10.3% |
-| `pools` | 5,282 | 4,928 | 354 | 6.7% | 5,451 | 4,932 | 519 | 9.5% |
-| `oracles` | 7,262 | 7,004 | 258 | 3.6% | 7,471 | 7,008 | 463 | 6.2% |
-| `poolId` | 3,191 | 2,865 | 326 | 10.2% | 3,074 | 2,869 | 205 | 6.7% |
-| `supportsInterface` | 3,050 | 2,813 | 237 | 7.8% | 2,883 | 2,817 | 66 | 2.3% |
-| `MINIMUM_LIQUIDITY` | 2,871 | 2,752 | 119 | 4.1% | 3,264 | 2,756 | 508 | 15.6% |
-| `WETH` | 2,913 | 2,752 | 161 | 5.5% | 3,204 | 2,756 | 448 | 14.0% |
+| `balanceOf` | 5,248 | 4,965 | 283 | 5.4% | 5,073 | 4,969 | 104 | 2.1% |
+| `allowance` | 5,419 | 4,992 | 427 | 7.9% | 5,461 | 4,996 | 465 | 8.5% |
+| `isOperator` | 5,344 | 4,971 | 373 | 7.0% | 5,629 | 4,975 | 654 | 11.6% |
+| `totalSupply` | 5,134 | 4,886 | 248 | 4.8% | 5,465 | 4,890 | 575 | 10.5% |
+| `pools` | 5,282 | 4,928 | 354 | 6.7% | 5,465 | 4,932 | 533 | 9.8% |
+| `oracles` | 7,262 | 7,004 | 258 | 3.6% | 7,473 | 7,008 | 465 | 6.2% |
+| `poolId` | 3,191 | 2,865 | 326 | 10.2% | 3,086 | 2,869 | 217 | 7.0% |
+| `supportsInterface` | 3,050 | 2,813 | 237 | 7.8% | 2,885 | 2,817 | 68 | 2.4% |
+| `MINIMUM_LIQUIDITY` | 2,871 | 2,752 | 119 | 4.1% | 3,273 | 2,756 | 517 | 15.8% |
+| `WETH` | 2,913 | 2,752 | 161 | 5.5% | 3,213 | 2,756 | 457 | 14.2% |
 
 </details>
 
 ## Token support
 
-- **Fee-on-transfer, input side:** supported. `deposit`, `addLiquidity`, `swapExactIn` and `swapToInternal` credit what the vault actually received, and never more than the amount asked for: tokens a third party delivers during the `transferFrom` belong to nobody. With a fee-on-transfer token, `addLiquidity` pairs the received amounts, mints shares on them and credits the unpaired rest of the other token to the caller's internal balance; the mins apply to the paired amounts.
+- **Fee-on-transfer, input side:** supported. `deposit`, `addLiquidity`, `swapExactIn` and `swapToInternal` credit what the vault actually received, and never more than the amount asked for: tokens a third party delivers during the `transferFrom` belong to nobody. With a fee-on-transfer token, `addLiquidity` pairs the received amounts, mints shares on them and credits the unpaired rest of the other token to the caller's internal balance; the mins apply to the paired amounts, on a pool's first mint too (there the paired amounts are what arrived, at any ratio, and nothing is left unpaired).
 - **Fee-on-transfer, exact output:** `swapExactOut` and `swapExactOutToInternal` need the wallet's input to arrive exactly: the vault charges the amount in the swap needs and nothing else, so a token that delivers less (fee on transfer) or more reverts `InsufficientInputAmount`, and the pools stay unchanged. `swapExactOutInternal` and `swapExactOutFromInternal` spend the internal balance and have no such limit.
 - **Fee-on-transfer, output side:** the minimums of the functions that send tokens out (`amountOutMin` in `swapExactIn` and `swapFromInternal`, `amount0Min` / `amount1Min` in `removeLiquidity`) bound what the vault sends, not what the receiver gets (same as Uniswap V2's plain router functions). Include the output token's fee in the minimum. The exact-output swaps send exactly `amountOut`, and the receiver gets what the token lets through.
 - **Not supported:** rebasing and reflection tokens, and tokens that charge the sender on top of the amount. The ledger never syncs with the real balance, so these break the solvency rule `balanceOf(vault) >= Σ balances + Σ reserves`.
@@ -289,7 +289,7 @@ FORCE=1 ./build.sh  # rebuilds everything
 forge test
 ```
 
-With forge 1.10.1 and the default profile, this runs 369 tests in 27 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
+With forge 1.10.1 and the default profile, this runs 373 tests in 27 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
 
 - **Unit tests:** `test/vault/Ledger.t.sol`, `Liquidity.t.sol` and `Swap.t.sol`.
 - **Solidity against BALLS/Huff:** `test/vault/Huff*.t.sol` makes the same call on both vaults and compares the outcomes byte for byte (see [Two implementations](#two-implementations)). One of these tests is fuzzed: `HuffDispatchTest` sends random arguments under random unknown selectors, and both vaults must revert with empty data.
@@ -313,7 +313,7 @@ The campaign ran on commit `fd54317` (forge 1.10.1): 369 tests passed in 27 suit
 
 ## Formal verification
 
-`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them. The tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 18,077 bytes of initcode: the 18,067-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The harness does not cover the functions added after it was written: `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()` have no `check_` function, although the pinned bytecode includes them. The tests cover them (see [Two implementations](#two-implementations)). Its dispatch checks (`dispatch.t.sol`) still describe the earlier dispatcher, with 23 functions and a 32-entry table, so they fail on this bytecode until they are rewritten. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
+`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them. The tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 17,903 bytes of initcode: the 17,893-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The harness does not cover the functions added after it was written: `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()` have no `check_` function, although the pinned bytecode includes them. The tests cover them (see [Two implementations](#two-implementations)). Its dispatch checks (`dispatch.t.sol`) still describe the earlier dispatcher, with 23 functions and a 32-entry table, so they fail on this bytecode until they are rewritten. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
 
 **Status: not run on this bytecode.** The harness has 281 `check_` functions and two mutation checks (`mut_*`) that must fail. It was written and partly run in huffswap-v2-core, against older bytecode (commit [`a03f141`](https://github.com/eugenioclrc/huffswap-v2-core/commit/a03f141) on `feat/vault-huff`: 12,869 bytes of initcode, before the last changes to the Huff vault) and a Solidity reference compiled without the optimizer. Those partial runs gave 57 PASS, 3 FAIL and 6 ERROR in total:
 
