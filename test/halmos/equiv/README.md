@@ -13,7 +13,7 @@ fail). It was written and partly run in huffswap-v2-core, against:
 - the Huff vault of commit `a03f141` of huffswap-v2-core (branch `feat/vault-huff`), 12,869 bytes of initcode.
   The Huff code changed after it, among other things so that a static call halts like the Solidity modifier, and
   later transfer, transferFrom, approve and setOperator lost their lock (in both vaults); the pinned initcode was
-  then 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor) and is now 17,861 (the 17,851-byte runtime
+  then 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor) and is now 17,788 (the 17,778-byte runtime
   plus the same constructor), with the functions listed under Coverage below;
 - a Solidity reference compiled without the optimizer (that repository's `foundry.toml` did not enable it at that
   commit). This repository compiles it with the optimizer at 1,000,000 runs.
@@ -84,7 +84,7 @@ equality is covered by the concrete and fuzz equivalence tests (`test/vault/Huff
 | `run-remote.sh` | runs halmos on the host named by `FV_HOST`, through `halmos-run.sh` |
 | `halmos-run.sh` | the resource-capped runner that `run-remote.sh` starts on the host |
 
-Pinned bytecode: 17,861 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
+Pinned bytecode: 17,788 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
 repository it was generated from. After changing the Huff sources, run `test/halmos/equiv/gen-bytecode.sh`, then
 `forge test --match-path test/halmos/equiv/VaultBytecode.t.sol`.
 
