@@ -68,6 +68,11 @@
     jt_56 not_found not_found not_found jt_60 not_found jt_62 not_found
 }
 
+/// A target's selector re-check: falls through on its own selector with no value, else jumps to MAIN's not_found.
+#define macro SEL_NONPAYABLE(sel) = takes(1) returns(0) {
+    <sel> sub callvalue or not_found jumpi     // [sig] -> []
+}
+
 /// Entry point: routes the call to its function body (jt_N is bucket N; swapInternalJump comes first, then the
 /// jt_N targets in the function table's order). Every body ends in return, stop or revert, so no target falls
 /// through to the next.
@@ -88,42 +93,42 @@
 
     // MINIMUM_LIQUIDITY()
     jt_18:
-      __FUNC_SIG(MINIMUM_LIQUIDITY) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(MINIMUM_LIQUIDITY))
       MINIMUM_LIQUIDITY_VIEW()
 
     // WETH()
     jt_27:
-      __FUNC_SIG(WETH) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(WETH))
       WETH_VIEW()
 
     // addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)
     jt_32:
-      __FUNC_SIG(addLiquidity) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(addLiquidity))
       ADD_LIQUIDITY()
 
     // addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)
     jt_52:
-      __FUNC_SIG(addLiquidityInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(addLiquidityInternal))
       ADD_LIQUIDITY_INTERNAL()
 
     // allowance(address,address,uint256)
     jt_47:
-      __FUNC_SIG(allowance) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(allowance))
       ALLOWANCE()
 
     // approve(address,uint256,uint256)
     jt_55:
-      __FUNC_SIG(approve) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(approve))
       APPROVE()
 
     // balanceOf(address,uint256)
     jt_39:
-      __FUNC_SIG(balanceOf) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(balanceOf))
       BALANCE_OF()
 
     // deposit(address,uint256)
     jt_20:
-      __FUNC_SIG(deposit) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(deposit))
       DEPOSIT()
 
     // depositETH(): payable, so no `callvalue or`; DEPOSIT_ETH rejects a call without value
@@ -133,96 +138,96 @@
 
     // isOperator(address,address)
     jt_46:
-      __FUNC_SIG(isOperator) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(isOperator))
       IS_OPERATOR()
 
     // oracles(bytes32)
     jt_37:
-      __FUNC_SIG(oracles) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(oracles))
       ORACLES()
 
     // poolId(address,address)
     jt_38:
-      __FUNC_SIG(poolId) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(poolId))
       POOL_ID()
 
     // pools(bytes32)
     jt_56:
-      __FUNC_SIG(pools) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(pools))
       POOLS()
 
     // removeLiquidity(address,address,uint256,uint256,uint256,uint256)
     jt_49:
-      __FUNC_SIG(removeLiquidity) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(removeLiquidity))
       REMOVE_LIQUIDITY()
 
     // removeLiquidityInternal(address,address,uint256,uint256,uint256,uint256)
     jt_60:
-      __FUNC_SIG(removeLiquidityInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(removeLiquidityInternal))
       REMOVE_LIQUIDITY_INTERNAL()
 
     // setOperator(address,bool)
     jt_13:
-      __FUNC_SIG(setOperator) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(setOperator))
       SET_OPERATOR()
 
     // supportsInterface(bytes4)
     jt_16:
-      __FUNC_SIG(supportsInterface) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(supportsInterface))
       SUPPORTS_INTERFACE()
 
     // swapExactIn(address[],uint256,uint256,address,uint256)
     jt_15:
-      __FUNC_SIG(swapExactIn) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapExactIn))
       SWAP_EXACT_IN()
 
     // swapExactOut(address[],uint256,uint256,address,uint256)
     jt_23:
-      __FUNC_SIG(swapExactOut) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapExactOut))
       SWAP_EXACT_OUT()
 
     // swapExactOutFromInternal(address[],uint256,uint256,address,uint256)
     jt_54:
-      __FUNC_SIG(swapExactOutFromInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapExactOutFromInternal))
       SWAP_EXACT_OUT_FROM_INTERNAL()
 
     // swapExactOutInternal(address[],uint256,uint256,uint256)
     jt_36:
-      __FUNC_SIG(swapExactOutInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapExactOutInternal))
       SWAP_EXACT_OUT_INTERNAL()
 
     // swapExactOutToInternal(address[],uint256,uint256,uint256)
     jt_6:
-      __FUNC_SIG(swapExactOutToInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapExactOutToInternal))
       SWAP_EXACT_OUT_TO_INTERNAL()
 
     // swapFromInternal(address[],uint256,uint256,address,uint256)
     jt_35:
-      __FUNC_SIG(swapFromInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapFromInternal))
       SWAP_FROM_INTERNAL()
 
     // swapToInternal(address[],uint256,uint256,uint256)
     jt_26:
-      __FUNC_SIG(swapToInternal) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(swapToInternal))
       SWAP_TO_INTERNAL()
 
     // totalSupply(uint256)
     jt_62:
-      __FUNC_SIG(totalSupply) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(totalSupply))
       TOTAL_SUPPLY()
 
     // transfer(address,uint256,uint256)
     jt_40:
-      __FUNC_SIG(transfer) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(transfer))
       TRANSFER()
 
     // transferFrom(address,address,uint256,uint256)
     jt_19:
-      __FUNC_SIG(transferFrom) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(transferFrom))
       TRANSFER_FROM()
 
     // withdraw(address,uint256)
     jt_25:
-      __FUNC_SIG(withdraw) sub callvalue or not_found jumpi
+      SEL_NONPAYABLE(__FUNC_SIG(withdraw))
       WITHDRAW()
 }

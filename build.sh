@@ -54,7 +54,7 @@ $HNC -b src/Vault.huff >/dev/null
 # the vault dispatcher: swapInternal is checked before the table, the rest hash to ((sig * 337) >> 25) & 63.
 # Each of them needs word <bucket> of VAULT_DISPATCH to be jt_<bucket>, and its selector re-check to appear once,
 # right under the line "jt_<bucket>:". Every other word must be not_found. The re-check folds callvalue in
-# (`__FUNC_SIG(name) sub callvalue or`) for every function but depositETH(), the only payable one.
+# (`SEL_NONPAYABLE(__FUNC_SIG(name))`) for every function but depositETH(), the only payable one.
 read -r -a table <<<"$(awk '$1 == "#define" && $3 == "VAULT_DISPATCH" {on = 1; next} on && $1 == "}" {exit} on' src/Vault.huff | tr '\n' ' ')"
 if [[ ${#table[@]} != 64 ]]; then echo "vault dispatcher: VAULT_DISPATCH has ${#table[@]} entries, not 64" >&2; exit 1; fi
 seen=" "
@@ -62,7 +62,7 @@ while read -r sig; do
   [[ $sig == swapInternal\(* ]] && continue
   sel=$(cast sig "$sig")
   bucket=$(( ((sel * 337) >> 25) & 63 ))
-  entry="__FUNC_SIG(${sig%%(*}) sub callvalue or not_found jumpi"
+  entry="SEL_NONPAYABLE(__FUNC_SIG(${sig%%(*}))"
   [[ $sig == "depositETH()" ]] && entry="__FUNC_SIG(depositETH) sub not_found jumpi"
   # how many lines hold the entry, and the first word of the line above it
   above=$(awk -v e="$entry" 'index($0, e) {n++; l = p} {p = $1} END {print n + 0, l}' src/Vault.huff)
