@@ -483,7 +483,7 @@ contract SwapTest is Test {
         (p[0], p[1], p[2]) = (address(x), address(y), address(z));
     }
 
-    function test_swapExactOutInternalMatchesV2Formula() public virtual {
+    function test_swapExactOutInternalMatchesV2Formula() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, a, 10e18);
         uint256 expected = _in(1e18, 100e18, 50e18);
@@ -505,7 +505,7 @@ contract SwapTest is Test {
         assertEq(logs[1].topics[0], HuffSwapVault.Swap.selector);
     }
 
-    function test_swapExactOutInternalEventsReverseDirection() public virtual {
+    function test_swapExactOutInternalEventsReverseDirection() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, b, 10e18);
         uint256 expected = _in(1e18, 50e18, 100e18);
@@ -546,7 +546,7 @@ contract SwapTest is Test {
         }
     }
 
-    function test_exactOutMultiHop() public virtual {
+    function test_exactOutMultiHop() public {
         _seed(a, b, 100e18, 100e18);
         _seed(b, c, 100e18, 100e18);
         _deposit(alice, a, 10e18);
@@ -572,7 +572,7 @@ contract SwapTest is Test {
         _assertSwapLog(logs[3], a, b, expected, mid);
     }
 
-    function test_exactOutRoundTripSamePool() public virtual {
+    function test_exactOutRoundTripSamePool() public {
         _seed(a, b, 100e18, 100e18);
         _deposit(alice, a, 10e18);
         (uint256 expected, uint256 fa, uint256 fb) = _modelAB(_path3(a, b, a), 1e18, 100e18, 100e18);
@@ -589,7 +589,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(address(vault)), rb + vault.balanceOf(alice, _id(b)));
     }
 
-    function test_exactOutSamePoolSameDirectionTwice() public virtual {
+    function test_exactOutSamePoolSameDirectionTwice() public {
         _seed(a, b, 100e18, 100e18);
         _deposit(alice, a, 10e18);
         address[] memory p = new address[](4);
@@ -605,7 +605,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(address(vault)), rb + vault.balanceOf(alice, _id(b)));
     }
 
-    function test_exactOutAmountEdges() public virtual {
+    function test_exactOutAmountEdges() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, a, type(uint112).max);
         vm.startPrank(alice);
@@ -629,7 +629,7 @@ contract SwapTest is Test {
         vm.stopPrank();
     }
 
-    function test_exactOutEarlierPoolOverflow() public virtual {
+    function test_exactOutEarlierPoolOverflow() public {
         // the input of the first pool passes uint112 although the last pool is fine
         _seed(a, b, 4e33, 1000e18);
         _seed(b, c, 1000e18, 1000e18);
@@ -639,7 +639,7 @@ contract SwapTest is Test {
         vault.swapExactOutInternal(_path3(a, b, c), 300e18, type(uint256).max, block.timestamp);
     }
 
-    function test_exactOutMaxIn() public virtual {
+    function test_exactOutMaxIn() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, a, 10e18);
         uint256 amountIn = _in(1e18, 100e18, 50e18);
@@ -652,7 +652,7 @@ contract SwapTest is Test {
         vm.stopPrank();
     }
 
-    function test_exactOutChecks() public virtual {
+    function test_exactOutChecks() public {
         _seed(a, b, 100e18, 50e18);
         _fundWallet(alice, a, 10e18);
         uint256 max = type(uint256).max;
@@ -725,7 +725,7 @@ contract SwapTest is Test {
 
     /// Two faults at once: the check order is Expired, InvalidPath, InvalidReceiver, then the hops (zero amount,
     /// liquidity, overflow), then the max, and only then the payment.
-    function test_exactOutCheckOrder() public virtual {
+    function test_exactOutCheckOrder() public {
         _seed(a, b, 100e18, 50e18);
         _fundWallet(alice, a, 10e18);
         uint256 max = type(uint256).max;
@@ -749,7 +749,7 @@ contract SwapTest is Test {
     }
 
     /// The output push fails (step 8): the whole call reverts and nothing moves.
-    function test_exactOutOutputPushFails() public virtual {
+    function test_exactOutOutputPushFails() public {
         FailingPushToken f = new FailingPushToken();
         f.initialize("F", "F", 18);
         MockERC20 o = MockERC20(address(f));
@@ -776,7 +776,7 @@ contract SwapTest is Test {
     }
 
     /// The late pull fails (no allowance, or too little balance): the whole call reverts, the pools stay.
-    function test_swapExactOutFailingPullReverts() public virtual {
+    function test_swapExactOutFailingPullReverts() public {
         _seed(a, b, 100e18, 50e18);
         deal(address(a), alice, 10e18); // no approval
         _expectFailingPulls(10e18);
@@ -805,7 +805,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(address(vault)), vaultB);
     }
 
-    function test_swapExactOutPullsExactAndPushes() public virtual {
+    function test_swapExactOutPullsExactAndPushes() public {
         _seed(a, b, 100e18, 50e18);
         _fundWallet(alice, a, 10e18);
         uint256 expected = _in(1e18, 100e18, 50e18);
@@ -820,7 +820,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(address(vault)), 49e18);
     }
 
-    function test_swapExactOutToInternalPullsExact() public virtual {
+    function test_swapExactOutToInternalPullsExact() public {
         _seed(a, b, 100e18, 50e18);
         _fundWallet(alice, a, 10e18);
         uint256 expected = _in(1e18, 100e18, 50e18);
@@ -833,7 +833,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(alice), 0);
     }
 
-    function test_swapExactOutFromInternalDebitsAndPushes() public virtual {
+    function test_swapExactOutFromInternalDebitsAndPushes() public {
         _seed(a, b, 100e18, 50e18);
         _deposit(alice, a, 10e18);
         uint256 expected = _in(1e18, 100e18, 50e18);
@@ -858,7 +858,7 @@ contract SwapTest is Test {
         (rf, rb) = _reserves(f, b);
     }
 
-    function test_swapExactOutFeeOnTransferInputReverts() public virtual {
+    function test_swapExactOutFeeOnTransferInputReverts() public {
         (MockERC20 f, uint256 rf, uint256 rb) = _seedFeeToken();
         _fundWallet(alice, f, 50e18);
         vm.startPrank(alice);
@@ -874,7 +874,7 @@ contract SwapTest is Test {
 
     /// A token that delivers more than asked (a hook-driven third-party inflow) would leave the excess stuck in the
     /// vault: the exact-output pulls revert, and the pools stay as they were.
-    function test_swapExactOutOverDeliveringInputReverts() public virtual {
+    function test_swapExactOutOverDeliveringInputReverts() public {
         ExtraInflowToken x = new ExtraInflowToken();
         x.initialize("X", "X", 18);
         MockERC20 t = MockERC20(address(x));
@@ -908,7 +908,7 @@ contract SwapTest is Test {
     }
 
     /// Re-entry during the late pull of both pulling variants, through every function that keeps the lock.
-    function test_reentrantSwapExactOutBlocked() public virtual {
+    function test_reentrantSwapExactOutBlocked() public {
         ReentrantToken rt = _armedPool();
         MockERC20 t = MockERC20(address(rt));
         uint256 max = type(uint256).max;
@@ -939,7 +939,7 @@ contract SwapTest is Test {
 
     /// A ledger-only function has no lock: from the token hook during the late pull it succeeds, and the vault
     /// stays solvent for every token.
-    function test_exactOutLedgerOnlyDuringPullKeepsVaultSolvent() public virtual {
+    function test_exactOutLedgerOnlyDuringPullKeepsVaultSolvent() public {
         ReentrantToken rt = _armedPool();
         MockERC20 t = MockERC20(address(rt));
         // the token holds an internal balance of b, which its hook moves to bob during the pull
@@ -965,7 +965,7 @@ contract SwapTest is Test {
         assertEq(b.balanceOf(alice), 1e18);
     }
 
-    function test_exactOutApproveDuringPullSucceeds() public virtual {
+    function test_exactOutApproveDuringPullSucceeds() public {
         ReentrantToken rt = _armedPool();
         rt.arm(address(vault), abi.encodeCall(vault.approve, (bob, _id(b), 5)));
         _swapExactOutAsAlice(rt, false);
@@ -977,10 +977,7 @@ contract SwapTest is Test {
 
     /// Reserves anywhere in [1001, uint112.max], either direction, amountOut from several regions around the
     /// reserve: it either matches V2 and keeps K, or reverts with the named error, never a Panic.
-    function testFuzz_exactOutKeepsK(uint256 rIn, uint256 rOut, uint256 amountOut, uint256 mode, bool dir)
-        public
-        virtual
-    {
+    function testFuzz_exactOutKeepsK(uint256 rIn, uint256 rOut, uint256 amountOut, uint256 mode, bool dir) public {
         rIn = bound(rIn, 1001, type(uint112).max);
         rOut = bound(rOut, 1001, type(uint112).max);
         mode = mode % 4;

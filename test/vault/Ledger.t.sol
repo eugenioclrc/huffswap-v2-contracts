@@ -244,7 +244,7 @@ contract LedgerTest is Test {
         assertEq(vault.balanceOf(user, uint256(uint160(address(rt)))), 10);
     }
 
-    function test_depositETHWrapsAndCredits() public virtual {
+    function test_depositETHWrapsAndCredits() public {
         vm.deal(user, 1 ether);
         vm.expectEmit(true, true, true, true);
         emit Transfer(user, address(0), user, uint256(uint160(WETH9)), 1 ether);
@@ -256,14 +256,14 @@ contract LedgerTest is Test {
         assertEq(user.balance, 0);
     }
 
-    function test_depositETHZeroReverts() public virtual {
+    function test_depositETHZeroReverts() public {
         vm.prank(user);
         vm.expectRevert(VaultLedger.InsufficientInputAmount.selector);
         vault.depositETH();
     }
 
     /// A WETH with no code makes depositETH revert empty.
-    function test_depositETHWithoutWETHCodeReverts() public virtual {
+    function test_depositETHWithoutWETHCodeReverts() public {
         vm.etch(WETH9, "");
         vm.deal(user, 1 ether);
         vm.prank(user);
@@ -272,7 +272,7 @@ contract LedgerTest is Test {
         assertEq(vault.balanceOf(user, uint256(uint160(WETH9))), 0);
     }
 
-    function test_depositETHBubblesWETHRevert() public virtual {
+    function test_depositETHBubblesWETHRevert() public {
         vm.etch(WETH9, address(new RevertingWETH()).code);
         vm.deal(user, 1 ether);
         vm.prank(user);
@@ -280,7 +280,7 @@ contract LedgerTest is Test {
         vault.depositETH{value: 1 ether}();
     }
 
-    function test_depositETHThenSwapAndWithdrawWETH() public virtual {
+    function test_depositETHThenSwapAndWithdrawWETH() public {
         address weth = WETH9;
         vm.deal(user, 10 ether);
         _fund(token, user, 10e18);
@@ -300,7 +300,7 @@ contract LedgerTest is Test {
         vm.stopPrank();
     }
 
-    function test_ethOnlyThroughDepositETH() public virtual {
+    function test_ethOnlyThroughDepositETH() public {
         vm.deal(user, 10 ether);
         vm.startPrank(user);
         // The nonpayable check reverts with empty data; any other failure returns a 4-byte error.
@@ -322,7 +322,7 @@ contract LedgerTest is Test {
         assertEq(address(vault).balance, 0);
     }
 
-    function test_WETHGetter() public virtual {
+    function test_WETHGetter() public {
         assertEq(vault.WETH(), WETH9);
     }
 

@@ -403,11 +403,6 @@ contract VaultDifferentialTest is Test {
 
     function setUp() public {
         h = new VaultHandler(_deployVault());
-        _targets();
-    }
-
-    /// The actions the campaign calls: every handler function here, a subset in the *Huff subclass.
-    function _targets() internal virtual {
         targetContract(address(h));
     }
 
