@@ -249,7 +249,7 @@ Nothing that `UniswapV2Router02` does needs a separate contract here: the vault 
 
 The rest of Router02: `WETH()` maps to the vault's own `WETH()`; `factory()` has no counterpart (pools are keyed by `poolId(token0, token1)`); `receive()` has none (ETH enters only through `depositETH`).
 
-ETH works in two steps because the vault takes it only through `depositETH` and gives it back only as WETH. A wallet that batches calls (EIP-5792) can send `depositETH` and the internal calls that follow in one transaction. The vault has no multicall of its own.
+ETH works in two steps because the vault takes it only through `depositETH` and gives it back only as WETH. A wallet that batches calls (EIP-5792) can send `depositETH` and the internal calls that follow as one batch, atomically when the wallet supports it; if they run as separate transactions and a later one fails, the ETH stays in the internal WETH balance. The vault has no multicall of its own.
 
 ## Build
 
