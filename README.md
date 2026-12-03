@@ -98,12 +98,12 @@ How each figure is taken:
 | Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 59,099 | 53,922 |
 | Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 73,391 | 68,374 |
 | Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 69,515 | 64,531 |
-| Add liquidity, from the wallet (`addLiquidity`) | n/a | 103,403 (refund 2,800) | 78,344 | 75,105 |
-| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 49,442 | 46,225 |
-| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 123,396 (refund 22,700) | 69,482 | 66,938 |
-| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,913 | 45,956 |
-| `deposit` | n/a | n/a | 31,289 | 30,400 |
-| `withdraw` | n/a | n/a | 27,123 | 26,464 |
+| Add liquidity, from the wallet (`addLiquidity`) | n/a | 103,403 (refund 2,800) | 78,344 | 75,093 |
+| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 49,442 | 46,213 |
+| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 123,396 (refund 22,700) | 69,482 | 66,929 |
+| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,913 | 45,947 |
+| `deposit` | n/a | n/a | 31,289 | 30,388 |
+| `withdraw` | n/a | n/a | 27,123 | 26,455 |
 
 **In short** (default build, Uniswap V2 net of its refunds; each range runs from the Solidity vault, at the low end, to the BALLS/Huff vault):
 
@@ -115,9 +115,9 @@ In detail (each pair of figures is Solidity / BALLS/Huff, and Uniswap V2 is take
 
 - **Wallet to wallet, the vault costs less, with no deposit.** One hop costs 62,360 / 58,996 gas, against 66,524 on V2 core and 79,404 through Router02: 6.3% / 11.3% less than core, 21.5% / 25.7% less than Router02.
 - **Extra hops are cheap.** The second hop adds 21,789 / 19,912 gas, against 50,724 on V2 core: between pools the tokens stay in the vault, with no token transfer and no call to another pair. Two hops cost 84,149 / 78,908, against 117,248 on core (28.2% / 32.7% less).
-- **Internal balances save the most.** `swapInternal` costs 37,505 / 33,955 for one hop (43.6% / 49.0% less than core) and 59,294 / 53,867 for two (49.4% / 54.1% less). It spends a balance deposited before: in this bench a `deposit` costs 31,289 / 30,400 and a `withdraw` 27,123 / 26,464. An internal swap saves 24,855 / 25,041 against `swapExactIn`, so for a balance that already exists, as in this bench, the deposit and the withdraw are paid back from the third swap on. A first deposit into an empty balance costs more. Internal balances suit traders who keep funds in the vault, such as arbitrage bots.
+- **Internal balances save the most.** `swapInternal` costs 37,505 / 33,955 for one hop (43.6% / 49.0% less than core) and 59,294 / 53,867 for two (49.4% / 54.1% less). It spends a balance deposited before: in this bench a `deposit` costs 31,289 / 30,388 and a `withdraw` 27,123 / 26,455. An internal swap saves 24,855 / 25,041 against `swapExactIn`, so for a balance that already exists, as in this bench, the deposit and the withdraw are paid back from the third swap on. A first deposit into an empty balance costs more. Internal balances suit traders who keep funds in the vault, such as arbitrage bots.
 - **Exact output costs the same as exact input.** Across the sixteen vault figures of the table, an exact-output swap costs between 321 gas less and 60 gas more than the exact-input swap on the same path and route (wallet, internal, mixed). Against Router02's `swapTokensForExactTokens`, 79,413 for one hop and 134,618 for two (net of refund), `swapExactOut` costs 62,172 / 58,971 and 83,829 / 78,878: 21.7% / 25.7% and 37.7% / 41.4% less.
-- **Liquidity.** From the wallet, `addLiquidity` costs 78,344 / 75,105 against 100,603 through Router02 (22.1% / 25.3% less), and `removeLiquidity` 69,482 / 66,938 against 100,696 (31.0% / 33.5% less).
+- **Liquidity.** From the wallet, `addLiquidity` costs 78,344 / 75,093 against 100,603 through Router02 (22.1% / 25.4% less), and `removeLiquidity` 69,482 / 66,929 against 100,696 (31.0% / 33.5% less).
 
 <details>
 <summary>The same table, via-IR build</summary>
@@ -142,12 +142,12 @@ In detail (each pair of figures is Solidity / BALLS/Huff, and Uniswap V2 is take
 | Swap, 2 hops, exact output, internal balances (`swapExactOutInternal`) | n/a | n/a | 57,746 | 53,795 |
 | Swap, 2 hops, exact output, wallet in, internal out (`swapExactOutToInternal`) | n/a | n/a | 71,439 | 67,835 |
 | Swap, 2 hops, exact output, internal in, wallet out (`swapExactOutFromInternal`) | n/a | n/a | 68,022 | 64,251 |
-| Add liquidity, from the wallet (`addLiquidity`) | n/a | 102,626 (refund 2,800) | 76,864 | 74,339 |
-| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 48,996 | 46,305 |
-| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 122,995 (refund 22,700) | 68,645 | 66,605 |
-| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,222 | 46,046 |
-| `deposit` | n/a | n/a | 30,599 | 30,038 |
-| `withdraw` | n/a | n/a | 27,268 | 26,369 |
+| Add liquidity, from the wallet (`addLiquidity`) | n/a | 102,626 (refund 2,800) | 76,864 | 74,327 |
+| Add liquidity, from internal balances (`addLiquidityInternal`) | n/a | n/a | 48,996 | 46,293 |
+| Remove liquidity, to the wallet (`removeLiquidity`) | n/a | 122,995 (refund 22,700) | 68,645 | 66,596 |
+| Remove liquidity, to internal balances (`removeLiquidityInternal`) | n/a | n/a | 48,222 | 46,037 |
+| `deposit` | n/a | n/a | 30,599 | 30,026 |
+| `withdraw` | n/a | n/a | 27,268 | 26,360 |
 
 </details>
 
@@ -167,13 +167,13 @@ It prints one row per function for each implementation (`VaultGasTest` is the So
 
 The Solidity vault is measured in two builds, both solc 0.8.25 with the optimizer at 1,000,000 runs: the default one, with the command above, and via-IR, with `FOUNDRY_PROFILE=ir forge test --mp 'test/vault/{Vault.gas,HuffSwap}.t.sol' --mt test_gasEveryFunction -vv` (`--mp` keeps the via-IR compile to the gas tests). Each run measures both vaults, and the table keeps the two runs apart: after the function name, the first four columns come from the default run and the last four from the via-IR run. Δ is the Solidity figure minus the BALLS/Huff figure of the same run, and % is that Δ over the Solidity figure.
 
-A run also compiles the bench contracts and the mock tokens with its own settings. The BALLS/Huff vault is the same code in both runs, yet it measures differently: in the default run it costs 4 gas less on the rows that don't call a token, and 196 to 820 gas more on those that do, except `depositETH`, which calls the WETH contract and costs 176 gas less. Within a run, both vaults make the same token calls at the same cost and are measured by the same code, so a Δ doesn't include this shift. Figures from different runs don't compare. To compare the two Solidity builds, compare their Δs: the build with the smaller Δ is the cheaper one, by the difference. On `withdraw`, for example, the Solidity columns read 26,852 and 26,896, but the port saves 659 against the default build and 899 against via-IR, so the default build is the cheaper one, by 240 gas.
+A run also compiles the bench contracts and the mock tokens with its own settings. The BALLS/Huff vault is the same code in both runs, yet it measures differently: in the default run it costs 4 gas less on the rows that don't call a token, and 196 to 820 gas more on those that do, except `depositETH`, which calls the WETH contract and costs 176 gas less. Within a run, both vaults make the same token calls at the same cost and are measured by the same code, so a Δ doesn't include this shift. Figures from different runs don't compare. To compare the two Solidity builds, compare their Δs: the build with the smaller Δ is the cheaper one, by the difference. On `withdraw`, for example, the Solidity columns read 26,852 and 26,896, but the port saves 668 against the default build and 908 against via-IR, so the default build is the cheaper one, by 240 gas.
 
 In short:
 
-- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 6.9% to 7.8% on `swapInternal` and `swapExactOutInternal` (9.7% to 10.0% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.4% on the other functions that write, and 2.1% to 15.8% on the views. Against the default build it saves 8.9% to 9.7% on `swapInternal` and `swapExactOutInternal` (12.5% to 13.1% on `swapInternal` in the same block), 1.4% to 7.5% on the other functions that write, and 3.6% to 10.2% on the views.
-- **via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`, and on three of the ten views.** On those three functions and on the seven other views (`allowance`, `isOperator`, `totalSupply`, `pools`, `oracles`, `MINIMUM_LIQUIDITY` and `WETH`) the default build is the cheaper one; against it the port saves 659 gas (2.5%) on `withdraw`, 565 gas (1.4%) on `depositETH`, 1,381 gas (5.7%) on `transferFrom` and 119 to 427 gas (3.6% to 7.9%) on those views.
-- **The BALLS/Huff runtime is larger** than both Solidity builds: 17,893 bytes, against 14,480 (default) and 12,420 (via-IR).
+- **The BALLS/Huff port costs less than both Solidity builds on every function.** Against via-IR it saves 6.9% to 7.8% on `swapInternal` and `swapExactOutInternal` (9.7% to 10.0% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.5% on the other functions that write, and 2.1% to 15.8% on the views. Against the default build it saves 8.9% to 9.7% on `swapInternal` and `swapExactOutInternal` (12.5% to 13.1% on `swapInternal` in the same block), 1.4% to 7.5% on the other functions that write, and 3.6% to 10.2% on the views.
+- **via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`, and on three of the ten views.** On those three functions and on the seven other views (`allowance`, `isOperator`, `totalSupply`, `pools`, `oracles`, `MINIMUM_LIQUIDITY` and `WETH`) the default build is the cheaper one; against it the port saves 668 gas (2.5%) on `withdraw`, 574 gas (1.4%) on `depositETH`, 1,390 gas (5.7%) on `transferFrom` and 119 to 427 gas (3.6% to 7.9%) on those views.
+- **The BALLS/Huff runtime is larger** than both Solidity builds: 17,851 bytes, against 14,480 (default) and 12,420 (via-IR).
 
 | Function | Solidity (default) | BALLS/Huff (default run) | Δ vs default | % | Solidity (via-IR) | BALLS/Huff (via-IR run) | Δ vs via-IR | % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -197,18 +197,18 @@ In short:
 | `swapExactOutToInternal`, 2 hops | 72,437 | 67,420 | 5,017 | 6.9% | 70,616 | 67,012 | 3,604 | 5.1% |
 | `swapExactOutFromInternal`, 1 hop | 47,026 | 43,792 | 3,234 | 6.9% | 45,987 | 43,596 | 2,391 | 5.2% |
 | `swapExactOutFromInternal`, 2 hops | 68,531 | 63,547 | 4,984 | 7.3% | 67,122 | 63,351 | 3,771 | 5.6% |
-| `addLiquidity` | 77,893 | 74,654 | 3,239 | 4.2% | 76,359 | 73,834 | 2,525 | 3.3% |
-| `addLiquidityInternal` | 49,001 | 45,784 | 3,217 | 6.6% | 48,479 | 45,788 | 2,691 | 5.6% |
-| `removeLiquidity` | 69,075 | 66,531 | 2,544 | 3.7% | 68,175 | 66,135 | 2,040 | 3.0% |
-| `removeLiquidityInternal` | 48,517 | 45,560 | 2,957 | 6.1% | 47,740 | 45,564 | 2,176 | 4.6% |
-| `deposit` | 31,014 | 30,125 | 889 | 2.9% | 30,278 | 29,717 | 561 | 1.9% |
-| `withdraw` | 26,852 | 26,193 | 659 | 2.5% | 26,896 | 25,997 | 899 | 3.3% |
-| `depositETH` | 40,850 | 40,285 | 565 | 1.4% | 41,314 | 40,461 | 853 | 2.1% |
-| `transfer` | 16,295 | 15,484 | 811 | 5.0% | 16,068 | 15,488 | 580 | 3.6% |
-| `transferFrom` (spends an allowance) | 24,256 | 22,875 | 1,381 | 5.7% | 24,454 | 22,879 | 1,575 | 6.4% |
+| `addLiquidity` | 77,893 | 74,642 | 3,251 | 4.2% | 76,359 | 73,822 | 2,537 | 3.3% |
+| `addLiquidityInternal` | 49,001 | 45,772 | 3,229 | 6.6% | 48,479 | 45,776 | 2,703 | 5.6% |
+| `removeLiquidity` | 69,075 | 66,522 | 2,553 | 3.7% | 68,175 | 66,126 | 2,049 | 3.0% |
+| `removeLiquidityInternal` | 48,517 | 45,551 | 2,966 | 6.1% | 47,740 | 45,555 | 2,185 | 4.6% |
+| `deposit` | 31,014 | 30,113 | 901 | 2.9% | 30,278 | 29,705 | 573 | 1.9% |
+| `withdraw` | 26,852 | 26,184 | 668 | 2.5% | 26,896 | 25,988 | 908 | 3.4% |
+| `depositETH` | 40,850 | 40,276 | 574 | 1.4% | 41,314 | 40,452 | 862 | 2.1% |
+| `transfer` | 16,295 | 15,475 | 820 | 5.0% | 16,068 | 15,479 | 589 | 3.7% |
+| `transferFrom` (spends an allowance) | 24,256 | 22,866 | 1,390 | 5.7% | 24,454 | 22,870 | 1,584 | 6.5% |
 | `approve` (new allowance) | 27,604 | 27,146 | 458 | 1.7% | 27,492 | 27,150 | 342 | 1.2% |
 | `setOperator` (new operator) | 27,186 | 26,759 | 427 | 1.6% | 27,156 | 26,763 | 393 | 1.4% |
-| Runtime bytecode (bytes) | 14,480 | 17,893 | -3,413 | -23.6% | 12,420 | 17,893 | -5,473 | -44.1% |
+| Runtime bytecode (bytes) | 14,480 | 17,851 | -3,371 | -23.3% | 12,420 | 17,851 | -5,431 | -43.7% |
 
 <details>
 <summary>View functions</summary>
@@ -313,7 +313,7 @@ The campaign ran on commit `fd54317` (forge 1.10.1): 369 tests passed in 27 suit
 
 ## Formal verification
 
-`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them. The tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 17,903 bytes of initcode: the 17,893-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The harness does not cover the functions added after it was written: `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()` have no `check_` function, although the pinned bytecode includes them. The tests cover them (see [Two implementations](#two-implementations)). Its dispatch checks (`dispatch.t.sol`) still describe the earlier dispatcher, with 23 functions and a 32-entry table, so they fail on this bytecode until they are rewritten. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
+`test/halmos/equiv/` holds a [halmos](https://github.com/a16z/halmos) 0.3.3 harness for a symbolic proof that the BALLS/Huff vault behaves like the Solidity vault. Each `check_` function covers one step of one function: from any state in which both vaults hold the same balances, allowances, operators, supplies and pools over a fixed set of addresses, ids and pools, and in which the invariants the Huff code relies on hold, the same call on both vaults must give the same success flag, the same return or revert bytes and the same token movements, and leave both vaults in the same state again. Logs are not compared, because halmos 0.3.3 cannot record them. The tests compare them. The harness checks a pinned copy of the Huff bytecode (`VaultBytecode.sol`, 17,861 bytes of initcode: the 17,851-byte runtime plus a 10-byte constructor), and `VaultBytecode.t.sol` fails when it no longer matches `src/Vault.huff`. The harness does not cover the functions added after it was written: `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()` have no `check_` function, although the pinned bytecode includes them. The tests cover them (see [Two implementations](#two-implementations)). Its dispatch checks (`dispatch.t.sol`) still describe the earlier dispatcher, with 23 functions and a 32-entry table, so they fail on this bytecode until they are rewritten. The [harness README](test/halmos/equiv/README.md) states the claim, its assumptions and how to write a check.
 
 **Status: not run on this bytecode.** The harness has 281 `check_` functions and two mutation checks (`mut_*`) that must fail. It was written and partly run in huffswap-v2-core, against older bytecode (commit [`a03f141`](https://github.com/eugenioclrc/huffswap-v2-core/commit/a03f141) on `feat/vault-huff`: 12,869 bytes of initcode, before the last changes to the Huff vault) and a Solidity reference compiled without the optimizer. Those partial runs gave 57 PASS, 3 FAIL and 6 ERROR in total:
 
