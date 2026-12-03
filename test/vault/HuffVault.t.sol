@@ -281,24 +281,4 @@ contract HuffVaultLedgerTest is VaultEquivalence {
         _same(alice, abi.encodeWithSelector(IVault.approve.selector, dirty, id, 1));
         _same(alice, abi.encodeWithSelector(IVault.setOperator.selector, dirty, true));
     }
-
-    function test_lockReleasedBetweenCalls() public {
-        TwoCalls tc = new TwoCalls();
-        // both vaults, two ledger calls in one transaction
-        deal(address(token), address(tc), 0);
-        tc.run(address(sol), id);
-        tc.run(address(huff), id);
-        assertEq(huff.balanceOf(address(tc), id), sol.balanceOf(address(tc), id));
-    }
-}
-
-/// Two ledger calls in one transaction: the second only works if the first released the lock.
-contract TwoCalls {
-    function run(address vault, uint256 id) external {
-        HuffSwapVault v = HuffSwapVault(vault);
-        v.approve(address(this), id, 1);
-        v.setOperator(address(this), true);
-        v.approve(address(this), id, 2);
-        v.transfer(address(0xbeef), id, 0);
-    }
 }

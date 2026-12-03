@@ -283,7 +283,7 @@ FORCE=1 ./build.sh  # rebuilds everything
 forge test
 ```
 
-With forge 1.10.1 and the default profile, this runs 369 tests in 26 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
+With forge 1.10.1 and the default profile, this runs 369 tests in 27 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
 
 - **Unit tests:** `test/vault/Ledger.t.sol`, `Liquidity.t.sol` and `Swap.t.sol`.
 - **Solidity against BALLS/Huff:** `test/vault/Huff*.t.sol` makes the same call on both vaults and compares the outcomes byte for byte (see [Two implementations](#two-implementations)). One of these tests is fuzzed: `HuffDispatchTest` sends random arguments under random unknown selectors, and both vaults must revert with empty data.
