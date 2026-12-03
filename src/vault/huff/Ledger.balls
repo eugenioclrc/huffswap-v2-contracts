@@ -48,6 +48,11 @@ const APPROVAL_EVENT
 const OPERATOR_SET_EVENT
 const WETH
 
+// Selector words, defined in template.huff.
+const DEPOSIT_WORD
+const BALANCE_OF_WORD
+const TRANSFER_FROM_WORD
+
 // ---------------------------------------------------------------------------------------------------------
 // Token movement: _selfBalance and _pull
 // ---------------------------------------------------------------------------------------------------------
@@ -61,11 +66,10 @@ const WETH
 /// same memory: the two words overlap at 0x14..0x1f, which is zero in both (the selector word's low 12 bytes,
 /// the address word's high 12 bytes).
 fn _SELF_BALANCE(token) -> (amount) {
-    mstore(0x00, 0x70a08231000000000000000000000000)
+    mstore(0x00, BALANCE_OF_WORD)
     mstore(0x14, address())
     ok = staticcall(gas(), token, 0x10, 0x24, 0x20, 0x20)
-    // BalanceReadFailed() = 0x90156b69
-    REQUIRE<0x90156b69>(and(ok, gt(returndatasize(), 0x1f)))
+    REQUIRE<__FUNC_SIG(BalanceReadFailed)>(and(ok, gt(returndatasize(), 0x1f)))
     amount = mload(0x20)
 }
 
@@ -83,10 +87,9 @@ fn _TRANSFER_FROM_CALLER(token, amount) {
     mstore(0x60, amount)
     mstore(0x40, address())
     mstore(0x2c, shl(0x60, caller()))
-    mstore(0x0c, 0x23b872dd000000000000000000000000)
+    mstore(0x0c, TRANSFER_FROM_WORD)
     ok = call(gas(), token, 0x00, 0x1c, 0x64, 0x00, 0x20)
-    // TransferFromFailed() = 0x7939f424
-    REQUIRE<0x7939f424>(and(ok, or(eq(mload(0x00), 0x01), iszero(returndatasize()))))
+    REQUIRE<__FUNC_SIG(TransferFromFailed)>(and(ok, or(eq(mload(0x00), 0x01), iszero(returndatasize()))))
 }
 
 /// _pullUncapped: takes amount of token from msg.sender and returns the vault's balance delta, all of it, even
@@ -103,8 +106,7 @@ fn _PULL_UNCAPPED(token, amount) -> (received) {
     // the reference subtracts with checked arithmetic
     PANIC_IF<0x11>(lt(afterPull, before))
     received = sub(afterPull, before)
-    // InsufficientInputAmount() = 0x098fb561
-    REQUIRE<0x098fb561>(received)
+    REQUIRE<__FUNC_SIG(InsufficientInputAmount)>(received)
 }
 
 /// _pull: _PULL_UNCAPPED capped at amount. Anything above amount came from a third party during the call and
@@ -139,15 +141,14 @@ fn _CREDIT(owner, id, amount) {
 fn _DEBIT(owner, id, amount) {
     slot = BALANCE_SLOT(owner, id)
     bal = sload(slot)
-    // InsufficientBalance() = 0xf4d678b8
-    REQUIRE<0xf4d678b8>(iszero(lt(bal, amount)))
+    REQUIRE<__FUNC_SIG(InsufficientBalance)>(iszero(lt(bal, amount)))
     sstore(slot, sub(bal, amount))
 }
 
 /// _checkReceiver: InvalidReceiver() = 0x1e4ec46b when receiver is address(0) or the vault itself; a
 /// balance sent to either could never be recovered. Both tests are folded into one condition, one branch.
 fn _CHECK_RECEIVER(receiver) {
-    REQUIRE<0x1e4ec46b>(iszero(or(iszero(receiver), eq(receiver, address()))))
+    REQUIRE<__FUNC_SIG(InvalidReceiver)>(iszero(or(iszero(receiver), eq(receiver, address()))))
 }
 
 /// emit Transfer(msg.sender, sender, receiver, id, amount), the ERC-6909 event (caller and amount in the
@@ -292,11 +293,9 @@ fn SET_OPERATOR() -> () {
 /// Scratch: 0x00..0x3f, and 0x00.. the length of WETH's revert data.
 fn DEPOSIT_ETH() -> () {
     LOCK()
-    // InsufficientInputAmount() = 0x098fb561
-    REQUIRE<0x098fb561>(callvalue())
+    REQUIRE<__FUNC_SIG(InsufficientInputAmount)>(callvalue())
     REVERT_EMPTY_IF(iszero(extcodesize(WETH)))
-    // deposit() = 0xd0e30db0, left-aligned at the start of memory
-    mstore(0x00, 0xd0e30db000000000000000000000000000000000000000000000000000000000)
+    mstore(0x00, DEPOSIT_WORD)
     ok = call(gas(), WETH, callvalue(), 0x00, 0x04, 0x00, 0x00)
     BUBBLE_REVERT_UNLESS(ok)
     _CREDIT(caller(), WETH, callvalue())

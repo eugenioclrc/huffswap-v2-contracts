@@ -5,8 +5,8 @@
 #include "src/vault/huff/main.huff"
 
 // The reference's 29 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
-// methodIdentifiers). Nothing in the bytecode comes from these lines: MAIN compares literal selectors and each body writes its own return data (hence the
-// placeholder `returns ()`). build.sh reads them to check the dispatcher below.
+// methodIdentifiers). MAIN takes every selector from them with __FUNC_SIG(name); each body writes its own return data
+// (hence the placeholder `returns ()`). build.sh reads them to check the dispatcher below.
 #define function MINIMUM_LIQUIDITY() nonpayable returns ()
 #define function WETH() nonpayable returns ()
 #define function addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256) nonpayable returns ()
@@ -73,7 +73,7 @@
 /// through to the next.
 #define macro MAIN() = takes(0) returns(0) {
     0x00 calldataload 0xe0 shr                 // [sig]
-    dup1 0xa241de99 eq swapInternalJump jumpi
+    dup1 __FUNC_SIG(swapInternal) eq swapInternalJump jumpi
     dup1 0x0151 mul 0x18 shr 0x7e and          // [sig, (((sig * 337) >> 25) & 63) * 2]
     __tablestart(VAULT_DISPATCH) add           // [sig, ptr]
     0x02 swap1 0x1e codecopy                   // mem[0x1e..0x1f] = label (fresh memory, so mload(0) == label)
@@ -88,141 +88,141 @@
 
     // MINIMUM_LIQUIDITY()
     jt_18:
-      0xba9a7a56 sub callvalue or not_found jumpi
+      __FUNC_SIG(MINIMUM_LIQUIDITY) sub callvalue or not_found jumpi
       MINIMUM_LIQUIDITY_VIEW()
 
     // WETH()
     jt_27:
-      0xad5c4648 sub callvalue or not_found jumpi
+      __FUNC_SIG(WETH) sub callvalue or not_found jumpi
       WETH_VIEW()
 
     // addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)
     jt_32:
-      0x7ae06e58 sub callvalue or not_found jumpi
+      __FUNC_SIG(addLiquidity) sub callvalue or not_found jumpi
       ADD_LIQUIDITY()
 
     // addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)
     jt_52:
-      0x99003b24 sub callvalue or not_found jumpi
+      __FUNC_SIG(addLiquidityInternal) sub callvalue or not_found jumpi
       ADD_LIQUIDITY_INTERNAL()
 
     // allowance(address,address,uint256)
     jt_47:
-      0x598af9e7 sub callvalue or not_found jumpi
+      __FUNC_SIG(allowance) sub callvalue or not_found jumpi
       ALLOWANCE()
 
     // approve(address,uint256,uint256)
     jt_55:
-      0x426a8493 sub callvalue or not_found jumpi
+      __FUNC_SIG(approve) sub callvalue or not_found jumpi
       APPROVE()
 
     // balanceOf(address,uint256)
     jt_39:
-      0x00fdd58e sub callvalue or not_found jumpi
+      __FUNC_SIG(balanceOf) sub callvalue or not_found jumpi
       BALANCE_OF()
 
     // deposit(address,uint256)
     jt_20:
-      0x47e7ef24 sub callvalue or not_found jumpi
+      __FUNC_SIG(deposit) sub callvalue or not_found jumpi
       DEPOSIT()
 
     // depositETH(): payable, so no `callvalue or`; DEPOSIT_ETH rejects a call without value
     jt_12:
-      0xf6326fb3 sub not_found jumpi
+      __FUNC_SIG(depositETH) sub not_found jumpi
       DEPOSIT_ETH()
 
     // isOperator(address,address)
     jt_46:
-      0xb6363cf2 sub callvalue or not_found jumpi
+      __FUNC_SIG(isOperator) sub callvalue or not_found jumpi
       IS_OPERATOR()
 
     // oracles(bytes32)
     jt_37:
-      0xa81a2677 sub callvalue or not_found jumpi
+      __FUNC_SIG(oracles) sub callvalue or not_found jumpi
       ORACLES()
 
     // poolId(address,address)
     jt_38:
-      0x1338aa1d sub callvalue or not_found jumpi
+      __FUNC_SIG(poolId) sub callvalue or not_found jumpi
       POOL_ID()
 
     // pools(bytes32)
     jt_56:
-      0xb5217bb4 sub callvalue or not_found jumpi
+      __FUNC_SIG(pools) sub callvalue or not_found jumpi
       POOLS()
 
     // removeLiquidity(address,address,uint256,uint256,uint256,uint256)
     jt_49:
-      0x44483d53 sub callvalue or not_found jumpi
+      __FUNC_SIG(removeLiquidity) sub callvalue or not_found jumpi
       REMOVE_LIQUIDITY()
 
     // removeLiquidityInternal(address,address,uint256,uint256,uint256,uint256)
     jt_60:
-      0x060efbb8 sub callvalue or not_found jumpi
+      __FUNC_SIG(removeLiquidityInternal) sub callvalue or not_found jumpi
       REMOVE_LIQUIDITY_INTERNAL()
 
     // setOperator(address,bool)
     jt_13:
-      0x558a7297 sub callvalue or not_found jumpi
+      __FUNC_SIG(setOperator) sub callvalue or not_found jumpi
       SET_OPERATOR()
 
     // supportsInterface(bytes4)
     jt_16:
-      0x01ffc9a7 sub callvalue or not_found jumpi
+      __FUNC_SIG(supportsInterface) sub callvalue or not_found jumpi
       SUPPORTS_INTERFACE()
 
     // swapExactIn(address[],uint256,uint256,address,uint256)
     jt_15:
-      0xc2f15fb2 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapExactIn) sub callvalue or not_found jumpi
       SWAP_EXACT_IN()
 
     // swapExactOut(address[],uint256,uint256,address,uint256)
     jt_23:
-      0x938247e8 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapExactOut) sub callvalue or not_found jumpi
       SWAP_EXACT_OUT()
 
     // swapExactOutFromInternal(address[],uint256,uint256,address,uint256)
     jt_54:
-      0x6a4aa1d3 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapExactOutFromInternal) sub callvalue or not_found jumpi
       SWAP_EXACT_OUT_FROM_INTERNAL()
 
     // swapExactOutInternal(address[],uint256,uint256,uint256)
     jt_36:
-      0x76b8db67 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapExactOutInternal) sub callvalue or not_found jumpi
       SWAP_EXACT_OUT_INTERNAL()
 
     // swapExactOutToInternal(address[],uint256,uint256,uint256)
     jt_6:
-      0x13080d54 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapExactOutToInternal) sub callvalue or not_found jumpi
       SWAP_EXACT_OUT_TO_INTERNAL()
 
     // swapFromInternal(address[],uint256,uint256,address,uint256)
     jt_35:
-      0xcc8dd5c9 sub callvalue or not_found jumpi
+      __FUNC_SIG(swapFromInternal) sub callvalue or not_found jumpi
       SWAP_FROM_INTERNAL()
 
     // swapToInternal(address[],uint256,uint256,uint256)
     jt_26:
-      0x17542fdd sub callvalue or not_found jumpi
+      __FUNC_SIG(swapToInternal) sub callvalue or not_found jumpi
       SWAP_TO_INTERNAL()
 
     // totalSupply(uint256)
     jt_62:
-      0xbd85b039 sub callvalue or not_found jumpi
+      __FUNC_SIG(totalSupply) sub callvalue or not_found jumpi
       TOTAL_SUPPLY()
 
     // transfer(address,uint256,uint256)
     jt_40:
-      0x095bcdb6 sub callvalue or not_found jumpi
+      __FUNC_SIG(transfer) sub callvalue or not_found jumpi
       TRANSFER()
 
     // transferFrom(address,address,uint256,uint256)
     jt_19:
-      0xfe99049a sub callvalue or not_found jumpi
+      __FUNC_SIG(transferFrom) sub callvalue or not_found jumpi
       TRANSFER_FROM()
 
     // withdraw(address,uint256)
     jt_25:
-      0xf3fef3a3 sub callvalue or not_found jumpi
+      __FUNC_SIG(withdraw) sub callvalue or not_found jumpi
       WITHDRAW()
 }

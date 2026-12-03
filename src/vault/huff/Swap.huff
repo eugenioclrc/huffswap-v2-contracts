@@ -166,9 +166,11 @@
     timestamp                   // [lastPos, firstPos, deadline, timestamp()]
     gt                          // [lastPos, firstPos, gt(timestamp(), deadline)]
     iszero                      // [lastPos, firstPos, iszero(gt(timestamp(), deadline))]
-    REQUIRE(0x203d82d8)         // [lastPos, firstPos]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [lastPos, firstPos]
     lt                          // [lt(firstPos, lastPos)]
-    REQUIRE(0x20db8267)         // []
+    REQUIRE(__FUNC_SIG(InvalidPath))
+    //                             []
     // returns:                    []
 }
 
@@ -177,7 +179,8 @@
     address                     // [to, address()]
     eq                          // [eq(address(), to)]
     iszero                      // [iszero(eq(address(), to))]
-    REQUIRE(0x1e4ec46b)         // []
+    REQUIRE(__FUNC_SIG(InvalidReceiver))
+    //                             []
     // returns:                    []
 }
 
@@ -195,17 +198,17 @@
     sub                         // [firstPos, 0x1, count, bad, sub(firstPos, 0x24)]
     dup3                        // [firstPos, 0x1, count, bad, sub(firstPos, 0x24), count]
     or                          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24))]
-    0xffffffffffffffff          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24)), 0xffffffffffffffff]
-    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))]
-    dup5                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos]
-    dup4                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count]
-    0x5                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count, 0x5]
-    shl                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, shl(0x5, count)]
-    add                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos)]
-    calldatasize                // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos), calldatasize()]
-    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), lt(calldatasize(), add(shl(0x5, count), firstPos))]
-    or                          // [firstPos, 0x1, count, bad, or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))))]
-    or                          // [firstPos, 0x1, count, or(or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))), bad)]
+    [MASK64]                    // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24)), MASK64]
+    lt                          // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24)))]
+    dup5                        // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos]
+    dup4                        // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, count]
+    0x5                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, count, 0x5]
+    shl                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, shl(0x5, count)]
+    add                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos)]
+    calldatasize                // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos), calldatasize()]
+    lt                          // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), lt(calldatasize(), add(shl(0x5, count), firstPos))]
+    or                          // [firstPos, 0x1, count, bad, or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(MASK64, or(count, sub(firstPos, 0x24))))]
+    or                          // [firstPos, 0x1, count, or(or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(MASK64, or(count, sub(firstPos, 0x24)))), bad)]
     REVERT_EMPTY_IF()           // [firstPos, 0x1, count]
     sub                         // [firstPos, sub(count, 0x1)]
     0x5                         // [firstPos, sub(count, 0x1), 0x5]
@@ -373,7 +376,8 @@
     dup4                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut]
     dup3                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut, reserveIn]
     mul                         // [reserveOut, withFee, reserveIn, 0x3e8, mul(reserveIn, reserveOut)]
-    REQUIRE(0xbb55fd27)         // [reserveOut, withFee, reserveIn, 0x3e8]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidity))
+    //                             [reserveOut, withFee, reserveIn, 0x3e8]
     mul                         // [reserveOut, withFee, mul(0x3e8, reserveIn)]
     dup2                        // [reserveOut, withFee, mul(0x3e8, reserveIn), withFee]
     add                         // [reserveOut, withFee, add(withFee, mul(0x3e8, reserveIn))]
@@ -381,7 +385,8 @@
     mul                         // [add(withFee, mul(0x3e8, reserveIn)), mul(reserveOut, withFee)]
     div                         // [amountOut]
     dup1                        // [amountOut, amountOut]
-    REQUIRE(0x42301c23)         // [amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [amountOut]
     // returns:                    [amountOut]
 }
 
@@ -393,7 +398,8 @@
     calldataload                // [amountOut, amountOut, calldataload(0x44)]
     gt                          // [amountOut, gt(calldataload(0x44), amountOut)]
     iszero                      // [amountOut, iszero(gt(calldataload(0x44), amountOut))]
-    REQUIRE(0x42301c23)         // [amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [amountOut]
     // returns:                    [amountOut]
 }
 
@@ -472,15 +478,16 @@
     or                          // [balance1, balance0, id, packed, MASK112, or(balance1, balance0)]
     gt                          // [balance1, balance0, id, packed, gt(or(balance1, balance0), MASK112)]
     iszero                      // [balance1, balance0, id, packed, iszero(gt(or(balance1, balance0), MASK112))]
-    REQUIRE(0x35278d12)         // [balance1, balance0, id, packed]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [balance1, balance0, id, packed]
     dup2                        // [balance1, balance0, id, packed, id]
     dup2                        // [balance1, balance0, id, packed, id, packed]
     0xe0                        // [balance1, balance0, id, packed, id, packed, 0xe0]
     shr                         // [balance1, balance0, id, packed, id, shr(0xe0, packed)]
     timestamp                   // [balance1, balance0, id, packed, id, shr(0xe0, packed), timestamp()]
     sub                         // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed))]
-    0xffffffff                  // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed)), 0xffffffff]
-    and                         // [balance1, balance0, id, packed, id, and(0xffffffff, sub(timestamp(), shr(0xe0, packed)))]
+    [MASK32]                    // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed)), MASK32]
+    and                         // [balance1, balance0, id, packed, id, and(MASK32, sub(timestamp(), shr(0xe0, packed)))]
     SWAP_TWAP_IF()              // [balance1, balance0, id]
     _STORE_POOL()               // []
     // returns:                    []

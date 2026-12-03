@@ -52,7 +52,9 @@ extern CREDIT_EXCESS_IF_ANY() stack(2, 0) writes(CONTROL_FLOW, STORAGE, MEMORY, 
 extern TWAP_IF() stack(2, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)
 
 // Constants and event topics (template.huff).
+const MASK32
 const MASK112
+const MASK160
 const SYNC_EVENT
 const MINT_EVENT
 const BURN_EVENT
@@ -108,8 +110,7 @@ fn ADD_LIQUIDITY() -> () {
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
     LOCK()
-    // Expired() = 0x203d82d8
-    REQUIRE<0x203d82d8>(iszero(gt(timestamp(), calldataload(0xc4))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
     _PULL_PAIRED(token0, token1)
     _FINISH_ADD()
@@ -127,7 +128,7 @@ fn ADD_LIQUIDITY_INTERNAL() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    REQUIRE<0x203d82d8>(iszero(gt(timestamp(), calldataload(0xc4))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
     _ADD_PREPARE(token0, token1, calldataload(0x44), calldataload(0x64))
     _DEBIT(caller(), token0, mload(0x120))
     _DEBIT(caller(), token1, mload(0x140))
@@ -147,7 +148,7 @@ fn REMOVE_LIQUIDITY() -> () {
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
     LOCK()
-    REQUIRE<0x203d82d8>(iszero(gt(timestamp(), calldataload(0xa4))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
     ERC20_TRANSFER(token0, caller(), mload(0x120))
     ERC20_TRANSFER(token1, caller(), mload(0x140))
@@ -165,7 +166,7 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
-    REQUIRE<0x203d82d8>(iszero(gt(timestamp(), calldataload(0xa4))))
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
     _REMOVE(token0, token1, calldataload(0x44), calldataload(0x64), calldataload(0x84))
     _CREDIT(caller(), token0, mload(0x120))
     _CREDIT(caller(), token1, mload(0x140))
@@ -180,14 +181,13 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
 /// poolId (UnsortedTokens()), the frame (_LOAD_POOL), the optimal amounts at 0x120 / 0x140, then the mins read
 /// from calldata (0x84 / 0xa4): InsufficientAmount0() = 0x7a1689ac, InsufficientAmount1() = 0x79d1b9c9.
 fn _ADD_PREPARE(token0, token1, desired0, desired1) -> () {
-    // Overflow() = 0x35278d12: either desired above uint112
-    REQUIRE<0x35278d12>(iszero(gt(or(desired0, desired1), MASK112)))
+    // when either desired amount is above uint112
+    REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(desired0, desired1), MASK112)))
     id = _SORTED_POOL_ID(token0, token1)
     _LOAD_POOL(id)
     _OPTIMAL(desired0, desired1, 0x120)
-    // InsufficientAmount0() = 0x7a1689ac, InsufficientAmount1() = 0x79d1b9c9
-    REQUIRE<0x7a1689ac>(iszero(lt(mload(0x120), calldataload(0x84))))
-    REQUIRE<0x79d1b9c9>(iszero(lt(mload(0x140), calldataload(0xa4))))
+    REQUIRE<__FUNC_SIG(InsufficientAmount0)>(iszero(lt(mload(0x120), calldataload(0x84))))
+    REQUIRE<__FUNC_SIG(InsufficientAmount1)>(iszero(lt(mload(0x140), calldataload(0xa4))))
 }
 
 /// Router V2 _addLiquidity, as the reference's _optimalAmounts: writes (amount0, amount1) at out / out + 0x20.
@@ -236,8 +236,8 @@ fn _REPAIR() -> () {
     _OPTIMAL(received0, received1, 0x120)
     paired0 = mload(0x120)
     paired1 = mload(0x140)
-    REQUIRE<0x7a1689ac>(iszero(lt(paired0, calldataload(0x84))))
-    REQUIRE<0x79d1b9c9>(iszero(lt(paired1, calldataload(0xa4))))
+    REQUIRE<__FUNC_SIG(InsufficientAmount0)>(iszero(lt(paired0, calldataload(0x84))))
+    REQUIRE<__FUNC_SIG(InsufficientAmount1)>(iszero(lt(paired1, calldataload(0xa4))))
     // sub: _OPTIMAL returns, for each side, either the amount it was given or a smaller one (when side 1
     // is capped by desired1, amount0 = desired1 * reserve0 / reserve1 < desired0), so paired <= received
     CREDIT_EXCESS_IF_ANY(sub(received0, paired0), calldataload(0x04))
@@ -282,13 +282,12 @@ fn _MINT_SHARES() -> () {
 /// 0x100.
 fn _MINT_FIRST() -> () {
     id = mload(0x80)
-    // PoolIdCollision() = 0xea27a58b: uint256(id) <= type(uint160).max
-    REQUIRE<0xea27a58b>(gt(id, 0xffffffffffffffffffffffffffffffffffffffff))
+    // when uint256(id) <= type(uint160).max
+    REQUIRE<__FUNC_SIG(PoolIdCollision)>(gt(id, MASK160))
     // mul: both amounts are uint112 (invariant 5: the desired amounts passed Overflow() and _PULL caps at
     // them), so the product is < 2^224
     root = SQRT(mul(mload(0x120), mload(0x140)))
-    // InsufficientLiquidityMinted() = 0xd226f9d4
-    REQUIRE<0xd226f9d4>(gt(root, MINIMUM_LIQUIDITY))
+    REQUIRE<__FUNC_SIG(InsufficientLiquidityMinted)>(gt(root, MINIMUM_LIQUIDITY))
     mstore(0x160, sub(root, MINIMUM_LIQUIDITY))
     // the supply the shares add to: _MINT_TAIL writes MINIMUM_LIQUIDITY + shares in one sstore, where the
     // reference writes totalSupply twice (MINIMUM_LIQUIDITY, then += shares) to the same final value
@@ -307,7 +306,7 @@ fn _MINT_NEXT() -> () {
     shares0 = div(_MULC(mload(0x120), supply), mload(0xa0))
     shares1 = div(_MULC(mload(0x140), supply), mload(0xc0))
     shares = MIN(shares0, shares1)
-    REQUIRE<0xd226f9d4>(shares)
+    REQUIRE<__FUNC_SIG(InsufficientLiquidityMinted)>(shares)
     mstore(0x160, shares)
 }
 
@@ -344,15 +343,14 @@ fn _REMOVE(token0, token1, shares, min0, min1) -> () {
 /// then InsufficientAmount0() / InsufficientAmount1() against the mins.
 fn _REMOVE_AMOUNTS(shares, min0, min1) -> () {
     supply = mload(0x100)
-    // InsufficientLiquidityBurned() = 0x749383ad
-    REQUIRE<0x749383ad>(supply)
+    REQUIRE<__FUNC_SIG(InsufficientLiquidityBurned)>(supply)
     amount0 = div(_MULC(shares, mload(0xa0)), supply)
     amount1 = div(_MULC(shares, mload(0xc0)), supply)
     mstore(0x120, amount0)
     mstore(0x140, amount1)
-    REQUIRE<0x749383ad>(and(lt(0x00, amount0), lt(0x00, amount1)))
-    REQUIRE<0x7a1689ac>(iszero(lt(amount0, min0)))
-    REQUIRE<0x79d1b9c9>(iszero(lt(amount1, min1)))
+    REQUIRE<__FUNC_SIG(InsufficientLiquidityBurned)>(and(lt(0x00, amount0), lt(0x00, amount1)))
+    REQUIRE<__FUNC_SIG(InsufficientAmount0)>(iszero(lt(amount0, min0)))
+    REQUIRE<__FUNC_SIG(InsufficientAmount1)>(iszero(lt(amount1, min1)))
 }
 
 /// Debits the caller's shares (InsufficientBalance() = 0xf4d678b8), lowers the supply (slot id + 3), emits
@@ -389,8 +387,8 @@ fn _RETURN_AMOUNTS() -> () {
 /// _sortedPoolId: poolId = keccak256(token0 ‖ token1), hashed in scratch 0x00..0x3f. UnsortedTokens() =
 /// 0x8c8854ea unless 0 < token0 < token1 (token1 != 0 follows). Both addresses are already clean (invariant 1).
 fn _SORTED_POOL_ID(token0, token1) -> (id) {
-    // UnsortedTokens() = 0x8c8854ea: token0 >= token1 or token0 == 0
-    REQUIRE<0x8c8854ea>(and(lt(token0, token1), lt(0x00, token0)))
+    // when token0 >= token1 or token0 == 0
+    REQUIRE<__FUNC_SIG(UnsortedTokens)>(and(lt(token0, token1), lt(0x00, token0)))
     mstore(0x00, token0)
     mstore(0x20, token1)
     id = sha3(0x00, 0x40)
@@ -411,11 +409,10 @@ fn _LOAD_POOL(id) -> () {
 /// over the time elapsed since the last update when it is > 0 and both old reserves (frame) are != 0 (TWAP_IF,
 /// _TWAP); stores the pool word at slot poolId with the block timestamp; emits Sync(id, balance0, balance1).
 fn _UPDATE_POOL(balance0, balance1) -> () {
-    // Overflow() = 0x35278d12
-    REQUIRE<0x35278d12>(iszero(gt(or(balance0, balance1), MASK112)))
+    REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(balance0, balance1), MASK112)))
     id = mload(0x80)
     // uint32 arithmetic: the elapsed time wraps mod 2^32
-    elapsed = and(sub(timestamp(), mload(0xe0)), 0xffffffff)
+    elapsed = and(sub(timestamp(), mload(0xe0)), MASK32)
     // reserve0 * reserve1 != 0 iff both are != 0 (two uint112 values: the product cannot wrap to 0)
     TWAP_IF(and(lt(0x00, elapsed), lt(0x00, mul(mload(0xa0), mload(0xc0)))), elapsed)
     // shl by 224 keeps the low 32 bits of the timestamp

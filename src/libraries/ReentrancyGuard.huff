@@ -9,8 +9,7 @@
     iszero lock jumpi
 
     // Otherwise revert with re-entrancy
-    0xab143c06 0x00 mstore // `Reentrancy()`.
-    0x04 0x1c revert
+    _REVERT(__FUNC_SIG(Reentrancy)) // Errors.huff; the error is defined in template.huff
 
     lock:
         0x01 [LOCKED_SLOT] tstore

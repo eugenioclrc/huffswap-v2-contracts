@@ -1,8 +1,7 @@
 extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)
 
 fn SAFE_ADD(num1, num2) -> (result) {
-    // bytes4(keccak256("Overflow()")) == 0x35278d12
-    result = SAFE_ADD_ERR<0x35278d12>(num1, num2)
+    result = SAFE_ADD_ERR<__FUNC_SIG(Overflow)>(num1, num2)
 }
 
 fn SAFE_ADD_ERR<err>(num1, num2) -> (result) {
@@ -12,8 +11,7 @@ fn SAFE_ADD_ERR<err>(num1, num2) -> (result) {
 }
 
 fn SAFE_SUB(num1, num2) -> (result) {
-    // bytes4(keccak256("Overflow()")) == 0x35278d12
-    result = SAFE_SUB_ERR<0x35278d12>(num1, num2)
+    result = SAFE_SUB_ERR<__FUNC_SIG(Overflow)>(num1, num2)
 }
 
 fn SAFE_SUB_ERR<err>(num1, num2) -> (result) {
@@ -23,8 +21,7 @@ fn SAFE_SUB_ERR<err>(num1, num2) -> (result) {
 }
 
 fn SAFE_MUL(num1, num2) -> (result) {
-    // bytes4(keccak256("Overflow()")) == 0x35278d12
-    result = SAFE_MUL_ERR<0x35278d12>(num1, num2)
+    result = SAFE_MUL_ERR<__FUNC_SIG(Overflow)>(num1, num2)
 }
 
 fn SAFE_MUL_ERR<err>(num1, num2) -> (result) {    
@@ -36,8 +33,7 @@ fn SAFE_MUL_ERR<err>(num1, num2) -> (result) {
 }
 
 fn SAFE_DIV(num1, num2) -> (result) {
-    // bytes4(keccak256("DivitionByZero()")) == 0x0b15018f
-    result = SAFE_DIV_ERR<0x0b15018f>(num1, num2)
+    result = SAFE_DIV_ERR<__FUNC_SIG(DivitionByZero)>(num1, num2)
 }
 
 fn SAFE_DIV_ERR<err>(num1, num2) -> (result) {
@@ -55,8 +51,7 @@ fn MUL_DIV(x, y, d) -> (result) {
     z = mul(x, y)
     // Equivalent to `require(d != 0 && (y == 0 || x <= type(uint256).max / y))`.
     not_overflow = mul(or(iszero(x), eq(div(z, x), y)), d)
-    // MulDivFailed() == 0xad251c27
-    REQUIRE<0xad251c27>(not_overflow)
+    REQUIRE<__FUNC_SIG(MulDivFailed)>(not_overflow)
     result = div(z, d)
 }
 

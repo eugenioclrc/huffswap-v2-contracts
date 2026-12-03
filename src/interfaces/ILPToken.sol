@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.4;
 
-import {IERC1363} from "./IERC1363.sol";
+import {IERC20} from "./IERC20.sol";
 
-interface ILPToken is IERC1363 {
+interface ILPToken is IERC20 {
     event Mint(address indexed sender, uint256 amount0, uint256 amount1);
     event Burn(address indexed sender, uint256 amount0, uint256 amount1, address indexed to);
     event Swap(

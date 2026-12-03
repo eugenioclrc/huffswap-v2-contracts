@@ -17,7 +17,7 @@ The equivalence is tested, not proven: the halmos harness has not been run on th
 
 ## Commands
 
-Pinned tools: forge 1.10.1, `hnc` (Huff Neo) 1.7.1, BALLS 0.0.4, solc 0.8.25 (by pragma), EVM `cancun`. CI runs `forge build --sizes` and `forge test -vvv`. There is no lint or format step, and the tree is not `forge fmt` clean: format only the lines you change, since a repo-wide `forge fmt` rewrites files you did not touch.
+Pinned tools: forge 1.10.1, `hnc` (Huff Neo) 1.7.1, BALLS 0.0.5, solc 0.8.25 (by pragma), EVM `cancun`. CI runs `forge build --sizes` and `forge test -vvv`. There is no lint or format step, and the tree is not `forge fmt` clean: format only the lines you change, since a repo-wide `forge fmt` rewrites files you did not touch.
 
 ```bash
 forge build
@@ -29,7 +29,7 @@ forge test --mp test/vault/Swap.t.sol        # one file
 forge test --mt test_gasEveryFunction -vv    # gas of every function, both implementations
 forge test --mt "test_gasComparison|test_gasMixedSwaps|test_gasExactOut" -vv   # gas against Uniswap V2 core and Router02
 
-./build.sh                                   # regenerate the .huff files from the .balls sources (needs BALLS 0.0.4)
+./build.sh                                   # regenerate the .huff files from the .balls sources (needs BALLS 0.0.5)
 FORCE=1 ./build.sh                           # the same, ignoring .build-cache/
 test/halmos/equiv/gen-bytecode.sh            # re-pin the initcode the halmos harness checks
 ```

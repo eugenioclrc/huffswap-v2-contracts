@@ -167,7 +167,8 @@
     dup4                        // [inPos, amountOut, amountOut, tokenOut, inPos]
     LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut, tokenIn]
     swap3                       // [inPos, tokenIn, amountOut, tokenOut, amountOut]
-    REQUIRE(0x42301c23)         // [inPos, tokenIn, amountOut, tokenOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [inPos, tokenIn, amountOut, tokenOut]
     dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
     // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
 }
@@ -261,7 +262,8 @@
     swap1                       // [amount, amount, token]
     _PULL_UNCAPPED()            // [amount, _PULL_UNCAPPED<>(token, amount)]
     eq                          // [eq(_PULL_UNCAPPED<>(token, amount), amount)]
-    REQUIRE(0x98fb561)          // []
+    REQUIRE(__FUNC_SIG(InsufficientInputAmount))
+    //                             []
     // returns:                    []
 }
 
@@ -277,7 +279,8 @@
     lt                          // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut)]
     dup3                        // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut), reserveIn]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, mul(reserveIn, lt(amountOut, reserveOut))]
-    REQUIRE(0xbb55fd27)         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidity))
+    //                             [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn)]
     0x3e8                       // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn), 0x3e8]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(0x3e8, mul(amountOut, reserveIn))]
@@ -295,7 +298,8 @@
     calldataload                // [amountIn, amountIn, calldataload(0x44)]
     lt                          // [amountIn, lt(calldataload(0x44), amountIn)]
     iszero                      // [amountIn, iszero(lt(calldataload(0x44), amountIn))]
-    REQUIRE(0xe1b0da4f)         // [amountIn]
+    REQUIRE(__FUNC_SIG(ExcessiveInputAmount))
+    //                             [amountIn]
     // returns:                    [amountIn]
 }
 // balls-insert-end

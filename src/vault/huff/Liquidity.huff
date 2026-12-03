@@ -29,7 +29,8 @@
     calldataload                // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
     lt                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
     iszero                      // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
     _ADD_PREPARE()              // [0x60, 0x0, token1, token0]
     _PULL_PAIRED()              // [0x60, 0x0]
     _FINISH_ADD()               // [0x60, 0x0]
@@ -70,7 +71,8 @@
     calldataload                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
     lt                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
     iszero                      // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
     _ADD_PREPARE()              // [0x60, 0x0, caller(), token1, token0, 0x120]
     mload                       // [0x60, 0x0, caller(), token1, token0, mload(0x120)]
     swap1                       // [0x60, 0x0, caller(), token1, mload(0x120), token0]
@@ -117,7 +119,8 @@
     calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
     lt                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
     iszero                      // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
     _REMOVE()                   // [token1, token0, caller(), 0x120]
     mload                       // [token1, token0, caller(), mload(0x120)]
     swap2                       // [token1, mload(0x120), caller(), token0]
@@ -164,7 +167,8 @@
     calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
     lt                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
     iszero                      // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
     _REMOVE()                   // [caller(), token1, token0, 0x120]
     mload                       // [caller(), token1, token0, mload(0x120)]
     swap1                       // [caller(), token1, mload(0x120), token0]
@@ -186,7 +190,8 @@
     or                          // [desired1, desired0, token1, token0, MASK112, or(desired0, desired1)]
     gt                          // [desired1, desired0, token1, token0, gt(or(desired0, desired1), MASK112)]
     iszero                      // [desired1, desired0, token1, token0, iszero(gt(or(desired0, desired1), MASK112))]
-    REQUIRE(0x35278d12)         // [desired1, desired0, token1, token0]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [desired1, desired0, token1, token0]
     _SORTED_POOL_ID()           // [desired1, desired0, id]
     _LOAD_POOL()                // [desired1, desired0]
     0xa4                        // [desired1, desired0, 0xa4]
@@ -202,11 +207,13 @@
     calldataload                // [calldataload(0xa4), 0x140, mload(0x120), calldataload(0x84)]
     gt                          // [calldataload(0xa4), 0x140, gt(calldataload(0x84), mload(0x120))]
     iszero                      // [calldataload(0xa4), 0x140, iszero(gt(calldataload(0x84), mload(0x120)))]
-    REQUIRE(0x7a1689ac)         // [calldataload(0xa4), 0x140]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [calldataload(0xa4), 0x140]
     mload                       // [calldataload(0xa4), mload(0x140)]
     lt                          // [lt(mload(0x140), calldataload(0xa4))]
     iszero                      // [iszero(lt(mload(0x140), calldataload(0xa4)))]
-    REQUIRE(0x79d1b9c9)         // []
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             []
     // returns:                    []
 }
 
@@ -354,10 +361,10 @@
     [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY]
     0x120                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
     dup10                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id]
-    0xffffffffffffffffffffffffffffffffffffffff
-    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id, 0xffffffffffffffffffffffffffffffffffffffff]
-    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, lt(0xffffffffffffffffffffffffffffffffffffffff, id)]
-    REQUIRE(0xea27a58b)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
+    [MASK160]                   // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id, MASK160]
+    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, lt(MASK160, id)]
+    REQUIRE(__FUNC_SIG(PoolIdCollision))
+    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
     mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120)]
     0x140                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), 0x140]
     mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), mload(0x140)]
@@ -366,7 +373,8 @@
     dup1                        // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root]
     [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root, MINIMUM_LIQUIDITY]
     lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, lt(MINIMUM_LIQUIDITY, root)]
-    REQUIRE(0xd226f9d4)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityMinted))
+    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
     sub                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY)]
     0x160                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY), 0x160]
     mstore                      // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100]
@@ -400,7 +408,8 @@
     MIN()                       // [shares]
     0x160                       // [shares, 0x160]
     dup2                        // [shares, 0x160, shares]
-    REQUIRE(0xd226f9d4)         // [shares, 0x160]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityMinted))
+    //                             [shares, 0x160]
     mstore                      // []
     // returns:                    []
 }
@@ -555,7 +564,8 @@
     dup1                        // [min1, min0, shares, supply, supply]
     0xa0                        // [min1, min0, shares, supply, supply, 0xa0]
     dup3                        // [min1, min0, shares, supply, supply, 0xa0, supply]
-    REQUIRE(0x749383ad)         // [min1, min0, shares, supply, supply, 0xa0]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityBurned))
+    //                             [min1, min0, shares, supply, supply, 0xa0]
     mload                       // [min1, min0, shares, supply, supply, mload(0xa0)]
     dup4                        // [min1, min0, shares, supply, supply, mload(0xa0), shares]
     _MULC()                     // [min1, min0, shares, supply, supply, _MULC<>(shares, mload(0xa0))]
@@ -580,13 +590,16 @@
     0x140                       // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0), amount1, 0x140]
     mstore                      // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0)]
     and                         // [min1, amount1, amount0, min0, and(gt(amount1, 0x0), gt(amount0, 0x0))]
-    REQUIRE(0x749383ad)         // [min1, amount1, amount0, min0]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityBurned))
+    //                             [min1, amount1, amount0, min0]
     gt                          // [min1, amount1, gt(min0, amount0)]
     iszero                      // [min1, amount1, iszero(gt(min0, amount0))]
-    REQUIRE(0x7a1689ac)         // [min1, amount1]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [min1, amount1]
     lt                          // [lt(amount1, min1)]
     iszero                      // [iszero(lt(amount1, min1))]
-    REQUIRE(0x79d1b9c9)         // []
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             []
     // returns:                    []
 }
 
@@ -619,8 +632,10 @@
     calldataload                // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), paired0, calldataload(0x84)]
     gt                          // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), gt(calldataload(0x84), paired0)]
     iszero                      // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), iszero(gt(calldataload(0x84), paired0))]
-    REQUIRE(0x7a1689ac)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
-    REQUIRE(0x79d1b9c9)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
     sub                         // [calldataload(0x24), paired1, received1, calldataload(0x4), sub(received0, paired0)]
     CREDIT_EXCESS_IF_ANY()      // [calldataload(0x24), paired1, received1]
     sub                         // [calldataload(0x24), sub(received1, paired1)]
@@ -654,7 +669,8 @@
     dup4                        // [token1, token0, 0x0, gt(token0, 0x0), token1, token0]
     lt                          // [token1, token0, 0x0, gt(token0, 0x0), lt(token0, token1)]
     and                         // [token1, token0, 0x0, and(lt(token0, token1), gt(token0, 0x0))]
-    REQUIRE(0x8c8854ea)         // [token1, token0, 0x0]
+    REQUIRE(__FUNC_SIG(UnsortedTokens))
+    //                             [token1, token0, 0x0]
     mstore                      // [token1]
     0x20                        // [token1, 0x20]
     mstore                      // []
@@ -712,7 +728,8 @@
     or                          // [balance1, balance0, 0x80, MASK112, or(balance0, balance1)]
     gt                          // [balance1, balance0, 0x80, gt(or(balance0, balance1), MASK112)]
     iszero                      // [balance1, balance0, 0x80, iszero(gt(or(balance0, balance1), MASK112))]
-    REQUIRE(0x35278d12)         // [balance1, balance0, 0x80]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [balance1, balance0, 0x80]
     mload                       // [balance1, balance0, id]
     swap2                       // [id, balance0, balance1]
     0x70                        // [id, balance0, balance1, 0x70]
@@ -724,7 +741,7 @@
     mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0)]
     timestamp                   // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0), timestamp()]
     sub                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0))]
-    0xffffffff                  // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0)), 0xffffffff]
+    [MASK32]                    // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0)), MASK32]
     and                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed]
     0xa0                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, 0xa0]
     mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mload(0xa0)]

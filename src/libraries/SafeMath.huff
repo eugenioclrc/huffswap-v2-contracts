@@ -34,14 +34,16 @@
     or                          // [d, z, or(eq(div(z, x), y), iszero(x))]
     dup3                        // [d, z, or(eq(div(z, x), y), iszero(x)), d]
     mul                         // [d, z, not_overflow]
-    REQUIRE(0xad251c27)         // [d, z]
+    REQUIRE(__FUNC_SIG(MulDivFailed))
+    //                             [d, z]
     div                         // [result]
     // returns:                    [result]
 }
 
 #define macro SAFE_ADD() = takes(2) returns(1) {
     // takes:                      [num2, num1]
-    SAFE_ADD_ERR(0x35278d12)    // [result]
+    SAFE_ADD_ERR(__FUNC_SIG(Overflow))
+    //                             [result]
     // returns:                    [result]
 }
 
@@ -59,7 +61,8 @@
 
 #define macro SAFE_DIV() = takes(2) returns(1) {
     // takes:                      [num2, num1]
-    SAFE_DIV_ERR(0xb15018f)     // [result]
+    SAFE_DIV_ERR(__FUNC_SIG(DivitionByZero))
+    //                             [result]
     // returns:                    [result]
 }
 
@@ -73,7 +76,8 @@
 
 #define macro SAFE_MUL() = takes(2) returns(1) {
     // takes:                      [num2, num1]
-    SAFE_MUL_ERR(0x35278d12)    // [result]
+    SAFE_MUL_ERR(__FUNC_SIG(Overflow))
+    //                             [result]
     // returns:                    [result]
 }
 
@@ -97,7 +101,8 @@
 
 #define macro SAFE_SUB() = takes(2) returns(1) {
     // takes:                      [num2, num1]
-    SAFE_SUB_ERR(0x35278d12)    // [result]
+    SAFE_SUB_ERR(__FUNC_SIG(Overflow))
+    //                             [result]
     // returns:                    [result]
 }
 

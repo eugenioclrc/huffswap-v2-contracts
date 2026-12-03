@@ -35,7 +35,7 @@
 ///      vaults, asserting the same success, return or revert data and logs; test/invariant/VaultEquivalence.t.sol
 ///      does the same under random call sequences.
 ///      build.sh regenerates every BALLS target in this repo: the six vault parts above and the two BALLS
-///      libraries the vault includes (src/libraries/SafeMath.balls and SafeERC20.balls). It needs BALLS 0.0.4,
+///      libraries the vault includes (src/libraries/SafeMath.balls and SafeERC20.balls). It needs BALLS 0.0.5,
 ///      the version the committed .huff files were built with, and stops otherwise; with it,
 ///      `FORCE=1 bash build.sh` rebuilds them byte for byte.
 ///
@@ -106,7 +106,10 @@
 #define constant BALANCE_TAG = 0x10000000000000000000000000000000000000000
 #define constant ALLOWANCE_TAG = 0x20000000000000000000000000000000000000000
 #define constant OPERATOR_TAG = 0x30000000000000000000000000000000000000000
+#define constant MASK32 = 0xffffffff // type(uint32).max: timestamps, the TWAP's elapsed time
+#define constant MASK64 = 0xffffffffffffffff // type(uint64).max: the ABI decoder's bound on offsets and lengths
 #define constant MASK112 = 0xffffffffffffffffffffffffffff // type(uint112).max: reserves and swap amounts
+#define constant MASK160 = 0xffffffffffffffffffffffffffffffffffffffff // type(uint160).max: token ids end here
 // Bits 160..255: a word with any of them set is not a clean address
 #define constant HIGH96 = 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
 #define constant MINIMUM_LIQUIDITY = 0x3e8 // 1000 shares locked on address(0) by a pool's first mint
@@ -115,9 +118,17 @@
 #define constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
 // supportsInterface ids, left-aligned as a bytes4 argument sits in calldata
 #define constant IID_ERC6909 = 0x0f632fb300000000000000000000000000000000000000000000000000000000
-#define constant IID_ERC165 = 0x01ffc9a700000000000000000000000000000000000000000000000000000000
+#define constant IID_ERC165 = __RIGHTPAD(__FUNC_SIG("supportsInterface(bytes4)"))
+// Selector words for mstore(0x00, word): __RIGHTPAD puts the selector at 0x00, times 2**96 at 0x10 (hnc has no <<).
+#define constant DEPOSIT_WORD = __RIGHTPAD(__FUNC_SIG("deposit()"))
+#define constant BALANCE_OF_SIG = __FUNC_SIG("balanceOf(address)")
+#define constant BALANCE_OF_WORD = ([BALANCE_OF_SIG] * 0x1000000000000000000000000)
+#define constant TRANSFER_SIG = __FUNC_SIG("transfer(address,uint256)")
+#define constant TRANSFER_WORD = ([TRANSFER_SIG] * 0x1000000000000000000000000)
+#define constant TRANSFER_FROM_SIG = __FUNC_SIG("transferFrom(address,address,uint256)")
+#define constant TRANSFER_FROM_WORD = ([TRANSFER_FROM_SIG] * 0x1000000000000000000000000)
 
-// The reference's events, as an ABI listing: no code here hashes them.
+// The reference's events.
 #define event Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)
 #define event OperatorSet(address indexed owner, address indexed spender, bool approved)
 #define event Approval(address indexed owner, address indexed spender, uint256 indexed id, uint256 amount)
@@ -126,15 +137,42 @@
 #define event Sync(bytes32 indexed poolId, uint112 reserve0, uint112 reserve1)
 #define event Swap(bytes32 indexed poolId, address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out)
 
-// Their topic0 as literals, keccak256 of each signature above: the vault's BALLS sources use them as constants.
+// Their topic0, hashed by hnc from the signatures above: the vault's BALLS sources use them as constants.
 // The equivalence tests compare the vault's logs with the reference's.
-#define constant TRANSFER_EVENT = 0x1b3d7edb2e9c0b0e7c525b20aaaef0f5940d2ed71663c7d39266ecafac728859
-#define constant OPERATOR_SET_EVENT = 0xceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267
-#define constant APPROVAL_EVENT = 0xb3fd5071835887567a0671151121894ddccc2842f1d10bedad13e0d17cace9a7
-#define constant MINT_EVENT = 0x722768ee5d66db018daccc640dcabb605ded7913e80283add7a944f2860dda3a
-#define constant BURN_EVENT = 0x10233e9be68347452703ef9e0fcc6c26dfe90b54044fd9e05acf3944dbbb17cb
-#define constant SYNC_EVENT = 0x873eef580d57e0cb771f209f01cb897b10e832c5b4935801f0b99d7be262ffdf
-#define constant SWAP_EVENT = 0x64ae5535b82d46e990d13e12229a57336b77bc68e7a3f17474e4b5b9338ba86f
+#define constant TRANSFER_EVENT = __EVENT_HASH(Transfer)
+#define constant OPERATOR_SET_EVENT = __EVENT_HASH(OperatorSet)
+#define constant APPROVAL_EVENT = __EVENT_HASH(Approval)
+#define constant MINT_EVENT = __EVENT_HASH(Mint)
+#define constant BURN_EVENT = __EVENT_HASH(Burn)
+#define constant SYNC_EVENT = __EVENT_HASH(Sync)
+#define constant SWAP_EVENT = __EVENT_HASH(Swap)
+
+// The reference's custom errors (VaultLedger.sol, then HuffSwapVault.sol) and Solidity's Panic, pushed with __FUNC_SIG(name).
+#define error InsufficientBalance()
+#define error InsufficientPermission()
+#define error InsufficientInputAmount()
+#define error Reentrancy()
+#define error BalanceReadFailed()
+#define error InvalidReceiver()
+#define error Expired()
+#define error UnsortedTokens()
+#define error InsufficientLiquidityMinted()
+#define error InsufficientLiquidityBurned()
+#define error InsufficientAmount0()
+#define error InsufficientAmount1()
+#define error Overflow()
+#define error PoolIdCollision()
+#define error InvalidPath()
+#define error InsufficientLiquidity()
+#define error InsufficientOutputAmount()
+#define error ExcessiveInputAmount()
+#define error Panic(uint256)
+// Library errors: solady's SafeTransferLib (TransferFromFailed, TransferFailed), SafeERC20.balls, SafeMath.balls.
+#define error TransferFromFailed()
+#define error TransferFailed()
+#define error ReadBalanceFail()
+#define error MulDivFailed()
+#define error DivitionByZero()
 
 // Hand-written macros. Each one is declared in the .balls files that use it as
 // `extern NAME() stack(in, out) reads(...) writes(...)`: stack(in, out) is its stack effect, and reads / writes
@@ -176,7 +214,7 @@
 #define macro PANIC_IF(code) = takes(1) returns(0) {
     // [cond]
     iszero ok jumpi
-    0x4e487b71 0x00 mstore
+    __FUNC_SIG(Panic) 0x00 mstore
     <code> 0x20 mstore
     0x24 0x1c revert
     ok:
@@ -207,8 +245,7 @@
 /// Stack: [] -> []. Reads the transient LOCKED_SLOT and writes 0 back to it.
 #define macro CHECK_UNLOCKED() = takes(0) returns(0) {
     [LOCKED_SLOT] tload iszero ok jumpi
-    0xab143c06 0x00 mstore // `Reentrancy()`.
-    0x04 0x1c revert
+    _REVERT(__FUNC_SIG(Reentrancy))
     ok:
     0x00 [LOCKED_SLOT] tstore // halts in a static frame, like the reference
 }
@@ -229,8 +266,7 @@
     dup1 sload                             // [amount, id, sender, slot, allowed]
     dup1 not iszero unlimited jumpi        // allowed == type(uint256).max
     dup5 dup2 lt iszero enough jumpi       // allowed < amount
-    0xdeda9030 0x00 mstore
-    0x04 0x1c revert
+    _REVERT(__FUNC_SIG(InsufficientPermission))
     enough:
     dup5 swap1 sub swap1 sstore            // allowance = allowed - amount
     authorized jump
@@ -302,11 +338,9 @@
     0x00 dup1 revert
     clean:
     nonzero jumpi                          // amount != 0, so it is above uint112
-    0x098fb561 0x00 mstore
-    0x04 0x1c revert
+    _REVERT(__FUNC_SIG(InsufficientInputAmount))
     nonzero:
-    0x35278d12 0x00 mstore
-    0x04 0x1c revert
+    _REVERT(__FUNC_SIG(Overflow))
     ok:
     pop
 }
@@ -537,15 +571,15 @@
     callvalue                   // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue()]
     [WETH]                      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH]
     gas                         // [..., 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas()]
-    0xd0e30db000000000000000000000000000000000000000000000000000000000
-    //                             [..., callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000]
-    0x0                         // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0]
-    [WETH]                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, WETH]
-    extcodesize                 // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, extcodesize(WETH)]
-    iszero                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH))]
-    callvalue                   // [..., WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH)), callvalue()]
-    REQUIRE(0x98fb561)          // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0, iszero(extcodesize(WETH))]
-    REVERT_EMPTY_IF()           // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), 0xd0e30db000000000000000000000000000000000000000000000000000000000, 0x0]
+    [DEPOSIT_WORD]              // [..., callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD]
+    0x0                         // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0]
+    [WETH]                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0, WETH]
+    extcodesize                 // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0, extcodesize(WETH)]
+    iszero                      // [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0, iszero(extcodesize(WETH))]
+    callvalue                   // [..., WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0, iszero(extcodesize(WETH)), callvalue()]
+    REQUIRE(__FUNC_SIG(InsufficientInputAmount))
+    //                             [..., callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0, iszero(extcodesize(WETH))]
+    REVERT_EMPTY_IF()           // [..., 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas(), DEPOSIT_WORD, 0x0]
     mstore                      // [..., 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), 0x0, 0x0, 0x4, 0x0, callvalue(), WETH, gas()]
     call                        // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller(), ok]
     BUBBLE_REVERT_UNLESS()      // [0x20, 0x0, callvalue(), 0x0, callvalue(), WETH, caller(), 0x0, callvalue(), WETH, caller()]
@@ -717,7 +751,8 @@
     eq                          // [iszero(receiver), eq(receiver, address())]
     or                          // [or(eq(receiver, address()), iszero(receiver))]
     iszero                      // [iszero(or(eq(receiver, address()), iszero(receiver)))]
-    REQUIRE(0x1e4ec46b)         // []
+    REQUIRE(__FUNC_SIG(InvalidReceiver))
+    //                             []
     // returns:                    []
 }
 
@@ -748,7 +783,8 @@
     swap3                       // [sub(bal, amount), slot, bal, amount]
     gt                          // [sub(bal, amount), slot, gt(amount, bal)]
     iszero                      // [sub(bal, amount), slot, iszero(gt(amount, bal))]
-    REQUIRE(0xf4d678b8)         // [sub(bal, amount), slot]
+    REQUIRE(__FUNC_SIG(InsufficientBalance))
+    //                             [sub(bal, amount), slot]
     sstore                      // []
     // returns:                    []
 }
@@ -793,7 +829,8 @@
     PANIC_IF(0x11)              // [before, afterPull]
     sub                         // [received]
     dup1                        // [received, received]
-    REQUIRE(0x98fb561)          // [received]
+    REQUIRE(__FUNC_SIG(InsufficientInputAmount))
+    //                             [received]
     // returns:                    [received]
 }
 
@@ -807,9 +844,8 @@
     gas                         // [0x20, 0x20, 0x24, 0x10, token, gas()]
     address                     // [0x20, 0x20, 0x24, 0x10, token, gas(), address()]
     0x14                        // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14]
-    0x70a08231000000000000000000000000
-    //                             [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, 0x70a08231000000000000000000000000]
-    0x0                         // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, 0x70a08231000000000000000000000000, 0x0]
+    [BALANCE_OF_WORD]           // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, BALANCE_OF_WORD]
+    0x0                         // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14, BALANCE_OF_WORD, 0x0]
     mstore                      // [0x20, 0x20, 0x24, 0x10, token, gas(), address(), 0x14]
     mstore                      // [0x20, 0x20, 0x24, 0x10, token, gas()]
     staticcall                  // [ok]
@@ -817,7 +853,8 @@
     0x1f                        // [ok, returndatasize(), 0x1f]
     lt                          // [ok, lt(0x1f, returndatasize())]
     and                         // [and(lt(0x1f, returndatasize()), ok)]
-    REQUIRE(0x90156b69)         // []
+    REQUIRE(__FUNC_SIG(BalanceReadFailed))
+    //                             []
     0x20                        // [0x20]
     mload                       // [amount]
     // returns:                    [amount]
@@ -827,21 +864,20 @@
     // takes:                      [amount, token]
     0x64                        // [amount, token, 0x64]
     0x1c                        // [amount, token, 0x64, 0x1c]
-    0x23b872dd000000000000000000000000
-    //                             [amount, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000]
-    0x20                        // [amount, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0x20]
-    swap5                       // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, amount]
-    0x60                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, amount, 0x60]
-    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000]
-    0xc                         // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc]
-    caller                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller()]
-    0x60                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60]
-    address                     // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60, address()]
-    0x40                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60, address(), 0x40]
-    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, caller(), 0x60]
-    shl                         // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, shl(0x60, caller())]
-    0x2c                        // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc, shl(0x60, caller()), 0x2c]
-    mstore                      // [0x20, token, 0x64, 0x1c, 0x23b872dd000000000000000000000000, 0xc]
+    [TRANSFER_FROM_WORD]        // [amount, token, 0x64, 0x1c, TRANSFER_FROM_WORD]
+    0x20                        // [amount, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0x20]
+    swap5                       // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, amount]
+    0x60                        // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, amount, 0x60]
+    mstore                      // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD]
+    0xc                         // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc]
+    caller                      // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, caller()]
+    0x60                        // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, caller(), 0x60]
+    address                     // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, caller(), 0x60, address()]
+    0x40                        // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, caller(), 0x60, address(), 0x40]
+    mstore                      // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, caller(), 0x60]
+    shl                         // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, shl(0x60, caller())]
+    0x2c                        // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc, shl(0x60, caller()), 0x2c]
+    mstore                      // [0x20, token, 0x64, 0x1c, TRANSFER_FROM_WORD, 0xc]
     mstore                      // [0x20, token, 0x64, 0x1c]
     0x0                         // [0x20, token, 0x64, 0x1c, 0x0]
     0x0                         // [0x20, token, 0x64, 0x1c, 0x0, 0x0]
@@ -856,7 +892,8 @@
     iszero                      // [ok, eq(0x1, mload(0x0)), iszero(returndatasize())]
     or                          // [ok, or(iszero(returndatasize()), eq(0x1, mload(0x0)))]
     and                         // [and(or(iszero(returndatasize()), eq(0x1, mload(0x0))), ok)]
-    REQUIRE(0x7939f424)         // []
+    REQUIRE(__FUNC_SIG(TransferFromFailed))
+    //                             []
     // returns:                    []
 }
 // balls-insert-end
@@ -893,7 +930,8 @@
     calldataload                // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
     lt                          // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
     iszero                      // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [0x60, 0x0, token1, token0, calldataload(0x64), calldataload(0x44), token1, token0]
     _ADD_PREPARE()              // [0x60, 0x0, token1, token0]
     _PULL_PAIRED()              // [0x60, 0x0]
     _FINISH_ADD()               // [0x60, 0x0]
@@ -934,7 +972,8 @@
     calldataload                // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xc4)]
     lt                          // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xc4), timestamp())]
     iszero                      // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xc4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [0x60, 0x0, caller(), token1, token0, 0x120, calldataload(0x64), calldataload(0x44), token1, token0]
     _ADD_PREPARE()              // [0x60, 0x0, caller(), token1, token0, 0x120]
     mload                       // [0x60, 0x0, caller(), token1, token0, mload(0x120)]
     swap1                       // [0x60, 0x0, caller(), token1, mload(0x120), token0]
@@ -981,7 +1020,8 @@
     calldataload                // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
     lt                          // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
     iszero                      // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [token1, token0, caller(), 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
     _REMOVE()                   // [token1, token0, caller(), 0x120]
     mload                       // [token1, token0, caller(), mload(0x120)]
     swap2                       // [token1, mload(0x120), caller(), token0]
@@ -1028,7 +1068,8 @@
     calldataload                // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, timestamp(), calldataload(0xa4)]
     lt                          // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, lt(calldataload(0xa4), timestamp())]
     iszero                      // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0, iszero(lt(calldataload(0xa4), timestamp()))]
-    REQUIRE(0x203d82d8)         // [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [caller(), token1, token0, 0x120, calldataload(0x84), calldataload(0x64), calldataload(0x44), token1, token0]
     _REMOVE()                   // [caller(), token1, token0, 0x120]
     mload                       // [caller(), token1, token0, mload(0x120)]
     swap1                       // [caller(), token1, mload(0x120), token0]
@@ -1050,7 +1091,8 @@
     or                          // [desired1, desired0, token1, token0, MASK112, or(desired0, desired1)]
     gt                          // [desired1, desired0, token1, token0, gt(or(desired0, desired1), MASK112)]
     iszero                      // [desired1, desired0, token1, token0, iszero(gt(or(desired0, desired1), MASK112))]
-    REQUIRE(0x35278d12)         // [desired1, desired0, token1, token0]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [desired1, desired0, token1, token0]
     _SORTED_POOL_ID()           // [desired1, desired0, id]
     _LOAD_POOL()                // [desired1, desired0]
     0xa4                        // [desired1, desired0, 0xa4]
@@ -1066,11 +1108,13 @@
     calldataload                // [calldataload(0xa4), 0x140, mload(0x120), calldataload(0x84)]
     gt                          // [calldataload(0xa4), 0x140, gt(calldataload(0x84), mload(0x120))]
     iszero                      // [calldataload(0xa4), 0x140, iszero(gt(calldataload(0x84), mload(0x120)))]
-    REQUIRE(0x7a1689ac)         // [calldataload(0xa4), 0x140]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [calldataload(0xa4), 0x140]
     mload                       // [calldataload(0xa4), mload(0x140)]
     lt                          // [lt(mload(0x140), calldataload(0xa4))]
     iszero                      // [iszero(lt(mload(0x140), calldataload(0xa4)))]
-    REQUIRE(0x79d1b9c9)         // []
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             []
     // returns:                    []
 }
 
@@ -1218,10 +1262,10 @@
     [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY]
     0x120                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
     dup10                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id]
-    0xffffffffffffffffffffffffffffffffffffffff
-    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id, 0xffffffffffffffffffffffffffffffffffffffff]
-    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, lt(0xffffffffffffffffffffffffffffffffffffffff, id)]
-    REQUIRE(0xea27a58b)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
+    [MASK160]                   // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, id, MASK160]
+    lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120, lt(MASK160, id)]
+    REQUIRE(__FUNC_SIG(PoolIdCollision))
+    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, 0x120]
     mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120)]
     0x140                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), 0x140]
     mload                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, mload(0x120), mload(0x140)]
@@ -1230,7 +1274,8 @@
     dup1                        // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root]
     [MINIMUM_LIQUIDITY]         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, root, MINIMUM_LIQUIDITY]
     lt                          // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root, lt(MINIMUM_LIQUIDITY, root)]
-    REQUIRE(0xd226f9d4)         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityMinted))
+    //                             [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, MINIMUM_LIQUIDITY, root]
     sub                         // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY)]
     0x160                       // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100, sub(root, MINIMUM_LIQUIDITY), 0x160]
     mstore                      // [MINIMUM_LIQUIDITY, id, 0x0, 0x0, MINIMUM_LIQUIDITY, id, 0x0, MINIMUM_LIQUIDITY, 0x100]
@@ -1264,7 +1309,8 @@
     MIN()                       // [shares]
     0x160                       // [shares, 0x160]
     dup2                        // [shares, 0x160, shares]
-    REQUIRE(0xd226f9d4)         // [shares, 0x160]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityMinted))
+    //                             [shares, 0x160]
     mstore                      // []
     // returns:                    []
 }
@@ -1419,7 +1465,8 @@
     dup1                        // [min1, min0, shares, supply, supply]
     0xa0                        // [min1, min0, shares, supply, supply, 0xa0]
     dup3                        // [min1, min0, shares, supply, supply, 0xa0, supply]
-    REQUIRE(0x749383ad)         // [min1, min0, shares, supply, supply, 0xa0]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityBurned))
+    //                             [min1, min0, shares, supply, supply, 0xa0]
     mload                       // [min1, min0, shares, supply, supply, mload(0xa0)]
     dup4                        // [min1, min0, shares, supply, supply, mload(0xa0), shares]
     _MULC()                     // [min1, min0, shares, supply, supply, _MULC<>(shares, mload(0xa0))]
@@ -1444,13 +1491,16 @@
     0x140                       // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0), amount1, 0x140]
     mstore                      // [min1, amount1, amount0, min0, gt(amount0, 0x0), gt(amount1, 0x0)]
     and                         // [min1, amount1, amount0, min0, and(gt(amount1, 0x0), gt(amount0, 0x0))]
-    REQUIRE(0x749383ad)         // [min1, amount1, amount0, min0]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidityBurned))
+    //                             [min1, amount1, amount0, min0]
     gt                          // [min1, amount1, gt(min0, amount0)]
     iszero                      // [min1, amount1, iszero(gt(min0, amount0))]
-    REQUIRE(0x7a1689ac)         // [min1, amount1]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [min1, amount1]
     lt                          // [lt(amount1, min1)]
     iszero                      // [iszero(lt(amount1, min1))]
-    REQUIRE(0x79d1b9c9)         // []
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             []
     // returns:                    []
 }
 
@@ -1483,8 +1533,10 @@
     calldataload                // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), paired0, calldataload(0x84)]
     gt                          // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), gt(calldataload(0x84), paired0)]
     iszero                      // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1)), iszero(gt(calldataload(0x84), paired0))]
-    REQUIRE(0x7a1689ac)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
-    REQUIRE(0x79d1b9c9)         // [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
+    REQUIRE(__FUNC_SIG(InsufficientAmount0))
+    //                             [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0, iszero(gt(calldataload(0xa4), paired1))]
+    REQUIRE(__FUNC_SIG(InsufficientAmount1))
+    //                             [calldataload(0x24), paired1, received1, calldataload(0x4), paired0, received0]
     sub                         // [calldataload(0x24), paired1, received1, calldataload(0x4), sub(received0, paired0)]
     CREDIT_EXCESS_IF_ANY()      // [calldataload(0x24), paired1, received1]
     sub                         // [calldataload(0x24), sub(received1, paired1)]
@@ -1518,7 +1570,8 @@
     dup4                        // [token1, token0, 0x0, gt(token0, 0x0), token1, token0]
     lt                          // [token1, token0, 0x0, gt(token0, 0x0), lt(token0, token1)]
     and                         // [token1, token0, 0x0, and(lt(token0, token1), gt(token0, 0x0))]
-    REQUIRE(0x8c8854ea)         // [token1, token0, 0x0]
+    REQUIRE(__FUNC_SIG(UnsortedTokens))
+    //                             [token1, token0, 0x0]
     mstore                      // [token1]
     0x20                        // [token1, 0x20]
     mstore                      // []
@@ -1576,7 +1629,8 @@
     or                          // [balance1, balance0, 0x80, MASK112, or(balance0, balance1)]
     gt                          // [balance1, balance0, 0x80, gt(or(balance0, balance1), MASK112)]
     iszero                      // [balance1, balance0, 0x80, iszero(gt(or(balance0, balance1), MASK112))]
-    REQUIRE(0x35278d12)         // [balance1, balance0, 0x80]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [balance1, balance0, 0x80]
     mload                       // [balance1, balance0, id]
     swap2                       // [id, balance0, balance1]
     0x70                        // [id, balance0, balance1, 0x70]
@@ -1588,7 +1642,7 @@
     mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0)]
     timestamp                   // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, mload(0xe0), timestamp()]
     sub                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0))]
-    0xffffffff                  // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0)), 0xffffffff]
+    [MASK32]                    // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, sub(timestamp(), mload(0xe0)), MASK32]
     and                         // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed]
     0xa0                        // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, 0xa0]
     mload                       // [id, balance0, balance1, 0x70, balance1, 0x20, balance0, 0x0, elapsed, mload(0xa0)]
@@ -1789,9 +1843,11 @@
     timestamp                   // [lastPos, firstPos, deadline, timestamp()]
     gt                          // [lastPos, firstPos, gt(timestamp(), deadline)]
     iszero                      // [lastPos, firstPos, iszero(gt(timestamp(), deadline))]
-    REQUIRE(0x203d82d8)         // [lastPos, firstPos]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [lastPos, firstPos]
     lt                          // [lt(firstPos, lastPos)]
-    REQUIRE(0x20db8267)         // []
+    REQUIRE(__FUNC_SIG(InvalidPath))
+    //                             []
     // returns:                    []
 }
 
@@ -1800,7 +1856,8 @@
     address                     // [to, address()]
     eq                          // [eq(address(), to)]
     iszero                      // [iszero(eq(address(), to))]
-    REQUIRE(0x1e4ec46b)         // []
+    REQUIRE(__FUNC_SIG(InvalidReceiver))
+    //                             []
     // returns:                    []
 }
 
@@ -1818,17 +1875,17 @@
     sub                         // [firstPos, 0x1, count, bad, sub(firstPos, 0x24)]
     dup3                        // [firstPos, 0x1, count, bad, sub(firstPos, 0x24), count]
     or                          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24))]
-    0xffffffffffffffff          // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24)), 0xffffffffffffffff]
-    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))]
-    dup5                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos]
-    dup4                        // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count]
-    0x5                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, count, 0x5]
-    shl                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), firstPos, shl(0x5, count)]
-    add                         // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos)]
-    calldatasize                // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos), calldatasize()]
-    lt                          // [firstPos, 0x1, count, bad, lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))), lt(calldatasize(), add(shl(0x5, count), firstPos))]
-    or                          // [firstPos, 0x1, count, bad, or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24))))]
-    or                          // [firstPos, 0x1, count, or(or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(0xffffffffffffffff, or(count, sub(firstPos, 0x24)))), bad)]
+    [MASK64]                    // [firstPos, 0x1, count, bad, or(count, sub(firstPos, 0x24)), MASK64]
+    lt                          // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24)))]
+    dup5                        // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos]
+    dup4                        // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, count]
+    0x5                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, count, 0x5]
+    shl                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), firstPos, shl(0x5, count)]
+    add                         // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos)]
+    calldatasize                // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), add(shl(0x5, count), firstPos), calldatasize()]
+    lt                          // [firstPos, 0x1, count, bad, lt(MASK64, or(count, sub(firstPos, 0x24))), lt(calldatasize(), add(shl(0x5, count), firstPos))]
+    or                          // [firstPos, 0x1, count, bad, or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(MASK64, or(count, sub(firstPos, 0x24))))]
+    or                          // [firstPos, 0x1, count, or(or(lt(calldatasize(), add(shl(0x5, count), firstPos)), lt(MASK64, or(count, sub(firstPos, 0x24)))), bad)]
     REVERT_EMPTY_IF()           // [firstPos, 0x1, count]
     sub                         // [firstPos, sub(count, 0x1)]
     0x5                         // [firstPos, sub(count, 0x1), 0x5]
@@ -1996,7 +2053,8 @@
     dup4                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut]
     dup3                        // [reserveOut, withFee, reserveIn, 0x3e8, reserveOut, reserveIn]
     mul                         // [reserveOut, withFee, reserveIn, 0x3e8, mul(reserveIn, reserveOut)]
-    REQUIRE(0xbb55fd27)         // [reserveOut, withFee, reserveIn, 0x3e8]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidity))
+    //                             [reserveOut, withFee, reserveIn, 0x3e8]
     mul                         // [reserveOut, withFee, mul(0x3e8, reserveIn)]
     dup2                        // [reserveOut, withFee, mul(0x3e8, reserveIn), withFee]
     add                         // [reserveOut, withFee, add(withFee, mul(0x3e8, reserveIn))]
@@ -2004,7 +2062,8 @@
     mul                         // [add(withFee, mul(0x3e8, reserveIn)), mul(reserveOut, withFee)]
     div                         // [amountOut]
     dup1                        // [amountOut, amountOut]
-    REQUIRE(0x42301c23)         // [amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [amountOut]
     // returns:                    [amountOut]
 }
 
@@ -2016,7 +2075,8 @@
     calldataload                // [amountOut, amountOut, calldataload(0x44)]
     gt                          // [amountOut, gt(calldataload(0x44), amountOut)]
     iszero                      // [amountOut, iszero(gt(calldataload(0x44), amountOut))]
-    REQUIRE(0x42301c23)         // [amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [amountOut]
     // returns:                    [amountOut]
 }
 
@@ -2095,15 +2155,16 @@
     or                          // [balance1, balance0, id, packed, MASK112, or(balance1, balance0)]
     gt                          // [balance1, balance0, id, packed, gt(or(balance1, balance0), MASK112)]
     iszero                      // [balance1, balance0, id, packed, iszero(gt(or(balance1, balance0), MASK112))]
-    REQUIRE(0x35278d12)         // [balance1, balance0, id, packed]
+    REQUIRE(__FUNC_SIG(Overflow))
+    //                             [balance1, balance0, id, packed]
     dup2                        // [balance1, balance0, id, packed, id]
     dup2                        // [balance1, balance0, id, packed, id, packed]
     0xe0                        // [balance1, balance0, id, packed, id, packed, 0xe0]
     shr                         // [balance1, balance0, id, packed, id, shr(0xe0, packed)]
     timestamp                   // [balance1, balance0, id, packed, id, shr(0xe0, packed), timestamp()]
     sub                         // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed))]
-    0xffffffff                  // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed)), 0xffffffff]
-    and                         // [balance1, balance0, id, packed, id, and(0xffffffff, sub(timestamp(), shr(0xe0, packed)))]
+    [MASK32]                    // [balance1, balance0, id, packed, id, sub(timestamp(), shr(0xe0, packed)), MASK32]
+    and                         // [balance1, balance0, id, packed, id, and(MASK32, sub(timestamp(), shr(0xe0, packed)))]
     SWAP_TWAP_IF()              // [balance1, balance0, id]
     _STORE_POOL()               // []
     // returns:                    []
@@ -2280,7 +2341,8 @@
     dup4                        // [inPos, amountOut, amountOut, tokenOut, inPos]
     LOAD_ADDRESS()              // [inPos, amountOut, amountOut, tokenOut, tokenIn]
     swap3                       // [inPos, tokenIn, amountOut, tokenOut, amountOut]
-    REQUIRE(0x42301c23)         // [inPos, tokenIn, amountOut, tokenOut]
+    REQUIRE(__FUNC_SIG(InsufficientOutputAmount))
+    //                             [inPos, tokenIn, amountOut, tokenOut]
     dup3                        // [inPos, tokenIn, amountOut, tokenOut, tokenIn]
     // returns:                    [inPos, tokenIn, amountOut, tokenOut, tokenIn]
 }
@@ -2374,7 +2436,8 @@
     swap1                       // [amount, amount, token]
     _PULL_UNCAPPED()            // [amount, _PULL_UNCAPPED<>(token, amount)]
     eq                          // [eq(_PULL_UNCAPPED<>(token, amount), amount)]
-    REQUIRE(0x98fb561)          // []
+    REQUIRE(__FUNC_SIG(InsufficientInputAmount))
+    //                             []
     // returns:                    []
 }
 
@@ -2390,7 +2453,8 @@
     lt                          // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut)]
     dup3                        // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, lt(amountOut, reserveOut), reserveIn]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut, mul(reserveIn, lt(amountOut, reserveOut))]
-    REQUIRE(0xbb55fd27)         // [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut]
+    REQUIRE(__FUNC_SIG(InsufficientLiquidity))
+    //                             [mul(0x3e5, sub(reserveOut, amountOut)), reserveIn, amountOut]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn)]
     0x3e8                       // [mul(0x3e5, sub(reserveOut, amountOut)), mul(amountOut, reserveIn), 0x3e8]
     mul                         // [mul(0x3e5, sub(reserveOut, amountOut)), mul(0x3e8, mul(amountOut, reserveIn))]
@@ -2408,7 +2472,8 @@
     calldataload                // [amountIn, amountIn, calldataload(0x44)]
     lt                          // [amountIn, lt(calldataload(0x44), amountIn)]
     iszero                      // [amountIn, iszero(lt(calldataload(0x44), amountIn))]
-    REQUIRE(0xe1b0da4f)         // [amountIn]
+    REQUIRE(__FUNC_SIG(ExcessiveInputAmount))
+    //                             [amountIn]
     // returns:                    [amountIn]
 }
 // balls-insert-end

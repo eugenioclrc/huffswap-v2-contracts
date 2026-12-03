@@ -107,7 +107,7 @@ const MASK112
 /// stays below 2^235 (invariant 5). amountOut is 1 or more (_HOPS_OUT_START, and the + 1 of the hop after), so
 /// reserveOut is at least 2: the pool had both reserves, as _SWAP_TWAP needs.
 fn _QUOTE_IN(amountOut, reserveIn, reserveOut) -> (amountIn) {
-    REQUIRE<0xbb55fd27>(mul(reserveIn, lt(amountOut, reserveOut)))
+    REQUIRE<__FUNC_SIG(InsufficientLiquidity)>(mul(reserveIn, lt(amountOut, reserveOut)))
     amountIn = add(div(mul(mul(reserveIn, amountOut), 0x3e8), mul(sub(reserveOut, amountOut), 0x3e5)), 0x01)
 }
 
@@ -152,7 +152,7 @@ fn _HOPS_OUT_START(pos, amountOut) -> (tokenIn, tokenOut, amountOut, tokenIn, in
     tokenOut = LOAD_ADDRESS(pos)
     inPos = sub(pos, 0x20)
     tokenIn = LOAD_ADDRESS(inPos)
-    REQUIRE<0x42301c23>(amountOut)
+    REQUIRE<__FUNC_SIG(InsufficientOutputAmount)>(amountOut)
 }
 
 /// Between hops: the input of the hop that just ran becomes the output of the next one (amountOut and tokenOut
@@ -172,14 +172,14 @@ fn _HOP_OUT_NEXT(amountOut, tokenOut, pos) -> (tokenIn, tokenOut, amountOut, tok
 /// amountInMax (calldata 0x44). Its arguments come in HOPS_OUT's order, which spares a swap.
 fn _ROUTE_OUT(lastPos, amountOut, firstPos) -> (amountIn) {
     amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
-    REQUIRE<0xe1b0da4f>(iszero(gt(amountIn, calldataload(0x44))))
+    REQUIRE<__FUNC_SIG(ExcessiveInputAmount)>(iszero(gt(amountIn, calldataload(0x44))))
 }
 
 /// The reference's _pullExact: the vault must receive exactly amount of token from msg.sender. Less (a
 /// fee-on-transfer token) or more (an over-delivering one) reverts InsufficientInputAmount() = 0x098fb561, after
 /// _PULL_UNCAPPED's own reverts, so nothing is left stuck in the vault. Scratch: 0x00..0x7f.
 fn _PULL_EXACT(token, amount) -> () {
-    REQUIRE<0x098fb561>(eq(_PULL_UNCAPPED(token, amount), amount))
+    REQUIRE<__FUNC_SIG(InsufficientInputAmount)>(eq(_PULL_UNCAPPED(token, amount), amount))
 }
 
 /// swapExactOutInternal(address[] path, uint256 amountOut, uint256 amountInMax, uint256 deadline)
