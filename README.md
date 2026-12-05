@@ -289,7 +289,7 @@ FORCE=1 ./build.sh  # rebuilds everything
 forge test
 ```
 
-With forge 1.10.1 and the default profile, this runs 377 tests in 27 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
+With forge 1.10.1 and the default profile, this runs 389 tests in 29 suites. Every vault suite runs on both implementations: on the Solidity vault, and on the BALLS/Huff vault through a `*Huff` subclass that overrides `_deployVault()`.
 
 - **Unit tests:** `test/vault/Ledger.t.sol`, `Liquidity.t.sol` and `Swap.t.sol`.
 - **Solidity against BALLS/Huff:** `test/vault/Huff*.t.sol` makes the same call on both vaults and compares the outcomes byte for byte (see [Two implementations](#two-implementations)). One of these tests is fuzzed: `HuffDispatchTest` sends random arguments under random unknown selectors, and both vaults must revert with empty data.
@@ -344,9 +344,11 @@ src/
   libraries/               Huff macros the port includes: Errors, ReentrancyGuard, SafeMath and SafeERC20
                            (the last two generated from .balls)
   interfaces/              Solidity interfaces for the tests (ILPToken is the pair interface used for UniswapV2Pair)
+  examples/                example integrations: VaultOracleLibrary and ExampleVaultTwap (a fixed-window TWAP)
 test/
   vault/                   unit tests (Ledger, Liquidity, Swap), Solidity vs BALLS/Huff tests (Huff*.t.sol),
                            the gas bench (Vault.gas.t.sol), mock tokens (mocks.sol)
+  examples/                the example TWAP on both vaults
   invariant/               VaultDifferential (a vault pool against UniswapV2Pair),
                            VaultEquivalence (Solidity vault against BALLS/Huff vault)
   halmos/equiv/            halmos harness for the equivalence (not run on this bytecode), its forge tests,
