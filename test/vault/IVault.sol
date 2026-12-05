@@ -13,6 +13,7 @@ interface IVault {
     function balanceOf(address owner, uint256 id) external view returns (uint256);
     function deposit(address token, uint256 amount) external returns (uint256 received);
     function depositETH() external payable returns (uint256);
+    function flashSwapThenPay(address[] calldata path, uint256 amountOut, uint256 amountInMax, address to, bytes calldata data, uint256 deadline) external returns (uint256 amountIn);
     function isOperator(address owner, address spender) external view returns (bool);
     function oracles(bytes32 id) external view returns (uint256 price0CumulativeLast, uint256 price1CumulativeLast);
     function poolId(address token0, address token1) external pure returns (bytes32 id);

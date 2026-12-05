@@ -4,6 +4,7 @@ pragma solidity 0.8.25;
 import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 import {VaultLedger} from "./VaultLedger.sol";
+import {IHuffSwapFlashCallee} from "../interfaces/IHuffSwapFlashCallee.sol";
 
 interface IWETH {
     function deposit() external payable;
@@ -426,6 +427,29 @@ contract HuffSwapVault is VaultLedger {
         amountIn = _routeOut(path, amountOut, amountInMax);
         _debit(msg.sender, _tokenId(path[0]), amountIn);
         SafeTransferLib.safeTransfer(path[path.length - 1], to, amountOut);
+    }
+
+    /// @notice Exact-output swap whose input is paid after a callback: writes every pool on the path, sends amountOut of
+    ///         path[last] to `to`, calls huffSwapFlashCallback(amountIn, data) on msg.sender, then pulls exactly amountIn
+    ///         of path[0] from msg.sender (approval). Returns amountIn.
+    /// @dev Payment is the pull alone, as in swapExactOut: tokens sent to the vault during the callback are a donation,
+    ///      and fee-on-transfer and over-delivering inputs revert `InsufficientInputAmount()`. The lock is held across
+    ///      the callback, so it reaches only the four lock-free ledger functions and the views. Logs come in reverse
+    ///      path order. See IHuffSwapFlashCallee for what integrators must do.
+    function flashSwapThenPay(
+        address[] calldata path,
+        uint256 amountOut,
+        uint256 amountInMax,
+        address to,
+        bytes calldata data,
+        uint256 deadline
+    ) external ensure(deadline) nonReentrant returns (uint256 amountIn) {
+        if (path.length < 2) revert InvalidPath();
+        if (to == address(this)) revert InvalidReceiver();
+        amountIn = _routeOut(path, amountOut, amountInMax);
+        SafeTransferLib.safeTransfer(path[path.length - 1], to, amountOut);
+        IHuffSwapFlashCallee(msg.sender).huffSwapFlashCallback(amountIn, data);
+        _pullExact(path[0], amountIn);
     }
 
     /// @dev Walks the path from the last pool to the first: each hop quotes on the pool as the hop after it left it
