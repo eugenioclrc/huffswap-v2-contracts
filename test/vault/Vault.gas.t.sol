@@ -28,15 +28,15 @@ import {etchWETH} from "./mocks.sol";
 // UniswapV2Factory.createPair, at the address Router02 derives from INIT_CODE_HASH. feeTo is never set: no protocol
 // fee, like the vault.
 //
-// Every arm is measured the same way: gasleft() inside VaultBot around the calls of one action, so each includes
+// Every arm is measured the same way: gasleft() inside VaultBot (FlashBot for test_gasFlashSwap) around the calls of one action, so each includes
 // the bot's Solidity call overhead (ABI encoding, the CALL, return decoding) and none includes the 21,000 base cost
 // or the transaction calldata. Each measured call is the first access to the router, the factory, the pairs, the
 // vault, the tokens and their slots in its transaction: every row replays a snapshot taken before the test reads any
 // of them, so the figures are the same with forge's isolate on (the default) or off. Gas refunds are settled at the
-// end of the transaction, so gasleft() shows none, for any arm; test_gasComparison and test_gasExactOut print them on a second line for
-// the rows that earn one. Uniswap V2 earns them (its storage lock, and in removeLiquidity the pair's own LP balance,
+// end of the transaction, so gasleft() shows none, for any arm; test_gasComparison, test_gasExactOut and test_gasFlashSwap print them on a
+// second line for the rows that earn one. Uniswap V2 earns them (its storage lock, and in removeLiquidity the pair's own LP balance,
 // are restored within the transaction), so its rows overstate what it costs; the vault locks with transient storage
-// and earns none.
+// and earns none, except the zero-fee loan baseline of test_gasFlashSwap (5,600); flashSwapThenPay prints no refund.
 
 /// Cheatcodes that forge-std 1.8.2's Vm lacks: snapshotState/revertToState (the deprecated snapshot/revertTo warn)
 /// and lastFrameGas (the deprecated lastCallGas warns).
@@ -317,9 +317,8 @@ contract FlashBot {
         gasUsed = g - gasleft();
     }
 
-    function huffSwapFlashCallback(uint256 amountIn, bytes calldata) external {
-        IERC20(tokenIn).approve(msg.sender, amountIn);
-    }
+    /// Empty: the standing approval to the vault (set in setUp, like every row's) covers the pull.
+    function huffSwapFlashCallback(uint256, bytes calldata) external {}
 
     /// Baseline: borrow the input for nothing, swapExactOut from the wallet, repay. The route travels in the loan's
     /// `data`, as a lender's callback gets it.
@@ -327,18 +326,22 @@ contract FlashBot {
         external
         returns (uint256 gasUsed, uint256 spent)
     {
+        // the input swapExactOut charged, kept in transient storage (100 gas) and read after the clock stops
         uint256 g = gasleft();
         lender.lend(tokenIn, amountIn, abi.encode(path, amountOut));
         gasUsed = g - gasleft();
-        spent = amountIn;
+        assembly ("memory-safe") {
+            spent := tload(0)
+        }
     }
 
     function lendCallback(uint256 amount, bytes calldata data) external {
         (address[] memory path, uint256 amountOut) = abi.decode(data, (address[], uint256));
-        require(
-            vault.swapExactOut(path, amountOut, type(uint256).max, address(this), block.timestamp) == amount,
-            "loan size"
-        );
+        uint256 spent = vault.swapExactOut(path, amountOut, type(uint256).max, address(this), block.timestamp);
+        require(spent == amount, "loan size");
+        assembly ("memory-safe") {
+            tstore(0, spent)
+        }
     }
 }
 
@@ -352,8 +355,8 @@ contract VaultGasTest is Test {
 
     HuffSwapVault vault;
     VaultBot bot;
-    FlashBot flashBot; // no standing approval to the vault: its callback approves
-    FlashBot loanBot; // standing approvals to the vault and the lender, like the bot
+    FlashBot flashBot; // standing approval to the vault, like the bot
+    FlashBot loanBot; // standing approvals to the vault and the lender
     address A;
     address B;
     address C; // A < B < C
@@ -446,6 +449,7 @@ contract VaultGasTest is Test {
         for (uint256 i; i < 3; ++i) {
             deal(t[i], address(flashBot), BOT_FUNDS);
             deal(t[i], address(loanBot), BOT_FUNDS);
+            flashBot.approve(t[i], address(vault));
             loanBot.approve(t[i], address(vault));
         }
         loanBot.approve(A, address(lender));
