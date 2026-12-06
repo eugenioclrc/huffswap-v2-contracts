@@ -5,7 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {IVault} from "../vault/IVault.sol";
-import {FeeOnTransferToken, HookToken, WETH9, etchWETH} from "../vault/mocks.sol";
+import {FeeOnTransferToken, FlashCallee, HookToken, WETH9, etchWETH} from "../vault/mocks.sol";
 import {deployVault} from "../Deploy.sol";
 import {HookScript} from "./HookScript.sol";
 
@@ -14,12 +14,17 @@ import {HookScript} from "./HookScript.sol";
 /// is only visible through `failure`). Both vaults share the tokens, so every wallet pull is funded twice.
 /// Four tokens: a hook token that, while armed, calls back into the vault each time a vault moves it (HookScript
 /// scripts the call), a plain one, the WETH both vaults wrap into (so depositETH feeds the same ledger and pools as
-/// any token) and a fee-on-transfer one; pools exist for every pair of them.
+/// any token) and a fee-on-transfer one; pools exist for every pair of them. A contract actor, `flash`, calls
+/// flashSwapThenPay and answers the vaults' callback as its script says.
 contract EquivalenceHandler is HookScript {
     HuffSwapVault public sol;
     HuffSwapVault public huff;
     MockERC20[4] public tokens;
     address[3] public actors = [makeAddr("A"), makeAddr("B"), makeAddr("C")];
+    /// The flash swap caller: one contract for both vaults, so that both name the same sender in their logs and
+    /// ledger. The handler pranks it and calls each vault itself (run() is not used). It holds no standing ERC-20
+    /// approval: its script approves inside the callback, so paying by transfer alone fails as it should.
+    FlashCallee public flash = new FlashCallee(address(0));
     uint256[6] internal pairLo;
     uint256[6] internal pairHi;
 
@@ -86,6 +91,10 @@ contract EquivalenceHandler is HookScript {
             _both("seed", actors[0], abi.encodeCall(IVault.transfer, (address(hook), _anyId(i), i < 4 ? 1e24 : 3e22)));
         }
         _both("seed", actors[2], abi.encodeCall(IVault.setOperator, (address(hook), true)));
+        // the flash actor: internal balances of every token, which its ledger-call script spends
+        for (uint256 i; i < 4; i++) {
+            _both("seed", actors[0], abi.encodeCall(IVault.transfer, (address(flash), _tid(i), 1e24)));
+        }
     }
 
     // ------------------------------------------------------------ views for the invariants
@@ -138,13 +147,30 @@ contract EquivalenceHandler is HookScript {
 
     /// _both with ETH attached: `from` holds exactly `value` before each call.
     /// The hook token is armed once, before both calls, with the call its script makes for this action.
-    function _bothValue(string memory op, address from, uint256 value, uint256 moved, bytes memory data) internal {
+    /// Returns the reference's outcome.
+    function _bothValue(string memory op, address from, uint256 value, uint256 moved, bytes memory data)
+        internal
+        returns (bool okS, bytes memory retS)
+    {
         _record();
         bool aims = _hookArm(from, moved);
-        (bool okS, bytes memory retS, Vm.Log[] memory logsS) = _call(sol, from, value, data);
+        Vm.Log[] memory logsS;
+        (okS, retS, logsS) = _call(sol, from, value, data);
         (bool okH, bytes memory retH, Vm.Log[] memory logsH) = _call(huff, from, value, data);
         calls[keccak256(abi.encode(op, okS))]++;
         _hookSettle(op, aims);
+        _compare(op, okS, retS, logsS, okH, retH, logsH);
+    }
+
+    function _compare(
+        string memory op,
+        bool okS,
+        bytes memory retS,
+        Vm.Log[] memory logsS,
+        bool okH,
+        bytes memory retH,
+        Vm.Log[] memory logsH
+    ) internal {
         if (okS != okH) return _fail(op, "success differs");
         if (keccak256(retS) != keccak256(retH)) return _fail(op, "return or revert data differs");
         if (logsS.length != logsH.length) return _fail(op, "log count differs");
@@ -496,6 +522,69 @@ contract EquivalenceHandler is HookScript {
         );
     }
 
+    // ------------------------------------------------------------ flash swap
+
+    /// flashSwapThenPay from the flash actor, with its script armed once before both calls. Its wallet holds twice the
+    /// quote, for the script that pays twice. That script's second payment, sent straight to the vault, is a donation.
+    function flashSwapThenPay(uint8 to, uint256 pathSeed, uint256 raw, uint256 maxRaw, uint256 script) external {
+        address[] memory path = _path(pathSeed);
+        address r = to % 4 == 3 ? address(0) : _actor(to);
+        string memory name = _flashArm(script, path, r);
+        (bool ok, bytes memory ret) =
+            _bothValue("flashSwapThenPay", address(flash), 0, 0, _flashCall(path, r, raw, maxRaw));
+        calls[keccak256(abi.encode(name, ok))]++;
+        if (ok && flash.mode() == FlashCallee.Mode.TransferAndApprove) donated[path[0]] += abi.decode(ret, (uint256));
+    }
+
+    /// funds the flash actor's wallet and returns the call: callback data of 0 to 63 zero bytes (only its length matters)
+    function _flashCall(address[] memory path, address to, uint256 raw, uint256 maxRaw)
+        internal
+        returns (bytes memory)
+    {
+        uint256 out = _amountOut(raw);
+        uint256 quote = _quoteIn(path, out);
+        _fund(address(flash), MockERC20(path[0]), 2 * quote);
+        bytes memory cb = new bytes((maxRaw >> 128) % 64);
+        return abi.encodeCall(IVault.flashSwapThenPay, (path, out, _maxIn(maxRaw, quote), to, cb, _deadline(raw >> 64)));
+    }
+
+    /// Arms the flash actor with a script drawn from a hashed seed (as setHook does) and returns its counter name. Paying
+    /// is drawn 2 times in 8 and each other script once: underpay, pay by transfer, transfer and approve, re-enter (a
+    /// lock-holding call, the one a locked hook script would make), ledger calls, and revert (custom data, a string,
+    /// empty or a panic).
+    function _flashArm(uint256 seed, address[] memory path, address to) internal returns (string memory) {
+        uint256 s = uint256(keccak256(abi.encode(seed)));
+        uint256 k = s % 8;
+        flash.setTokens(path[0], path[path.length - 1], to);
+        if (k < 2) return _flashScript(FlashCallee.Mode.Approve, "", "flash pay");
+        if (k == 2) return _flashScript(FlashCallee.Mode.Underpay, "", "flash underpay");
+        if (k == 3) return _flashScript(FlashCallee.Mode.TransferOnly, "", "flash pay by transfer");
+        if (k == 4) return _flashScript(FlashCallee.Mode.TransferAndApprove, "", "flash transfer and approve");
+        if (k == 6) return _flashScript(FlashCallee.Mode.LedgerCall, "", "flash ledger call");
+        if (k == 5) {
+            (bytes memory locked,) = _lockedCall(s >> 8);
+            return _flashScript(FlashCallee.Mode.Reenter, locked, "flash re-enter");
+        }
+        FlashCallee.Mode[4] memory reverts = [
+            FlashCallee.Mode.RevertCustom,
+            FlashCallee.Mode.RevertString,
+            FlashCallee.Mode.RevertEmpty,
+            FlashCallee.Mode.Panic
+        ];
+        return
+            _flashScript(
+                reverts[(s >> 8) % 4], abi.encodeWithSelector(bytes4(uint32(s >> 16)), s >> 48), "flash revert"
+            );
+    }
+
+    function _flashScript(FlashCallee.Mode mode, bytes memory payload, string memory name)
+        internal
+        returns (string memory)
+    {
+        flash.arm(mode, payload);
+        return name;
+    }
+
     // ------------------------------------------------------------ ETH
 
     /// wraps ETH into the WETH balance: nothing one time in eight (InsufficientInputAmount()), otherwise a round
@@ -534,8 +623,9 @@ contract VaultEquivalenceInvariant is Test {
     /// environment, which outlives the runs: forge resets the EVM state every run.
     string internal constant TOTALS = "VAULT_EQUIVALENCE_TOTALS";
     string internal constant COUNTED = "VAULT_EQUIVALENCE_COUNTED";
-    /// runs counted, 19 actions x (ok, reverted), 5 hook script kinds x 4 outcomes, 8 actions x (fires, hits)
-    uint256 internal constant COUNTS = 75;
+    /// runs counted, 20 actions x (ok, reverted), 5 hook script kinds x 4 outcomes, 8 actions x (fires, hits), 7 flash
+    /// scripts x (ok, reverted)
+    uint256 internal constant COUNTS = 91;
 
     function setUp() public {
         sol = new HuffSwapVault(etchWETH(vm));
@@ -548,9 +638,10 @@ contract VaultEquivalenceInvariant is Test {
     }
 
     /// Prints campaign totals, to see that the campaign reaches every path: how often each action succeeded and
-    /// reverted; per hook script kind, how the hook token's calls into the reference went on pulls and pushes; and,
+    /// reverted; per hook script kind, how the hook token's calls into the reference went on pulls and pushes;
     /// per action that moves the caller's balance of an id around a token call, the hook's fires and hits (see
-    /// HookScript.hookReach). The handler's counts reset every run, so each run adds its own to the environment.
+    /// HookScript.hookReach); and how often each flash actor script succeeded and reverted. The handler's counts reset
+    /// every run, so each run adds its own to the environment.
     /// After the runs, forge replays the last one to show these logs; its digest is the last one counted, so it only
     /// prints. The totals are exact with one invariant worker, which is what forge 1.10.1's default ("auto") runs this
     /// campaign with; several workers (--invariant-workers) race on the environment, and the totals undercount.
@@ -570,7 +661,7 @@ contract VaultEquivalenceInvariant is Test {
 
     /// this run's counts, under the names afterInvariant prints them with
     function _runCounts() internal view returns (string[] memory names, uint256[] memory counts) {
-        string[19] memory ops = [
+        string[20] memory ops = [
             "deposit",
             "withdraw",
             "transfer",
@@ -589,7 +680,8 @@ contract VaultEquivalenceInvariant is Test {
             "swapExactOut",
             "swapExactOutToInternal",
             "swapExactOutFromInternal",
-            "depositETH"
+            "depositETH",
+            "flashSwapThenPay"
         ];
         string[5] memory kinds = ["transfer", "transferFrom", "approve", "setOperator", "locked"];
         string[4] memory outcomes = [" pull ok", " pull reverted", " push ok", " push reverted"];
@@ -606,7 +698,7 @@ contract VaultEquivalenceInvariant is Test {
         (names, counts) = (new string[](COUNTS), new uint256[](COUNTS));
         (names[0], counts[0]) = ("runs counted", 1);
         uint256 n = 1;
-        for (uint256 i; i < 19; i++) {
+        for (uint256 i; i < 20; i++) {
             (names[n], counts[n]) = (string.concat(ops[i], " ok"), h.calls(keccak256(abi.encode(ops[i], true))));
             (names[n + 1], counts[n + 1]) =
                 (string.concat(ops[i], " reverted"), h.calls(keccak256(abi.encode(ops[i], false))));
@@ -622,6 +714,21 @@ contract VaultEquivalenceInvariant is Test {
             bytes32 key = keccak256(bytes(moving[i]));
             (names[n], counts[n]) = (string.concat("hook fires in ", moving[i]), h.hookReach(key, 0));
             (names[n + 1], counts[n + 1]) = (string.concat("hook hits in ", moving[i]), h.hookReach(key, 1));
+            n += 2;
+        }
+        string[7] memory scripts = [
+            "flash pay",
+            "flash underpay",
+            "flash pay by transfer",
+            "flash transfer and approve",
+            "flash re-enter",
+            "flash ledger call",
+            "flash revert"
+        ];
+        for (uint256 i; i < 7; i++) {
+            (names[n], counts[n]) = (string.concat(scripts[i], " ok"), h.calls(keccak256(abi.encode(scripts[i], true))));
+            (names[n + 1], counts[n + 1]) =
+                (string.concat(scripts[i], " reverted"), h.calls(keccak256(abi.encode(scripts[i], false))));
             n += 2;
         }
     }
@@ -642,22 +749,22 @@ contract VaultEquivalenceInvariant is Test {
         assertEq(h.failure(), "");
     }
 
-    /// balances (actors, the hook token and address(0)), allowances and operators (address(0) a spender too), pools,
-    /// oracles and supplies agree
+    /// balances (actors, the hook token, the flash actor, its ledger peer and address(0)), allowances and operators
+    /// (address(0) a spender too), pools, oracles and supplies agree
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
     /// forge-config: deep.invariant.runs = 2000
     /// forge-config: deep.invariant.depth = 200
     function invariant_everyViewAgrees() public view {
         uint256[] memory ids = h.ids();
-        address[5] memory holders = [h.actors(0), h.actors(1), h.actors(2), address(h.hook()), address(0)];
+        address[7] memory holders = _holders();
         for (uint256 i; i < ids.length; i++) {
             assertEq(huff.totalSupply(ids[i]), sol.totalSupply(ids[i]), "totalSupply");
-            for (uint256 x; x < 5; x++) {
+            for (uint256 x; x < 7; x++) {
                 assertEq(huff.balanceOf(holders[x], ids[i]), sol.balanceOf(holders[x], ids[i]), "balanceOf");
             }
-            for (uint256 x; x < 4; x++) {
-                for (uint256 y; y < 5; y++) {
+            for (uint256 x; x < 6; x++) {
+                for (uint256 y; y < 7; y++) {
                     assertEq(
                         huff.allowance(holders[x], holders[y], ids[i]),
                         sol.allowance(holders[x], holders[y], ids[i]),
@@ -666,8 +773,8 @@ contract VaultEquivalenceInvariant is Test {
                 }
             }
         }
-        for (uint256 x; x < 4; x++) {
-            for (uint256 y; y < 5; y++) {
+        for (uint256 x; x < 6; x++) {
+            for (uint256 y; y < 7; y++) {
                 assertEq(huff.isOperator(holders[x], holders[y]), sol.isOperator(holders[x], holders[y]), "isOperator");
             }
         }
@@ -685,8 +792,8 @@ contract VaultEquivalenceInvariant is Test {
         }
     }
 
-    /// each vault holds exactly what it owes: internal balances (the hook token's too), reserves, plus what was
-    /// donated to it
+    /// each vault holds exactly what it owes: internal balances (the hook token's and the flash actor's too),
+    /// reserves, plus what was donated to it
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 100
     /// forge-config: deep.invariant.runs = 2000
@@ -697,11 +804,12 @@ contract VaultEquivalenceInvariant is Test {
     }
 
     function _solvent(HuffSwapVault v) internal view {
+        address[7] memory holders = _holders();
         for (uint256 i; i < 4; i++) {
             MockERC20 t = h.tokens(i);
             uint256 owed = h.donated(address(t));
-            for (uint256 a; a < 4; a++) {
-                owed += v.balanceOf(a < 3 ? h.actors(a) : address(h.hook()), uint256(uint160(address(t))));
+            for (uint256 a; a < 6; a++) {
+                owed += v.balanceOf(holders[a], uint256(uint160(address(t))));
             }
             for (uint256 k; k < 6; k++) {
                 (address lo, address hi) = h.poolTokens(k);
@@ -711,5 +819,12 @@ contract VaultEquivalenceInvariant is Test {
             }
             assertEq(t.balanceOf(address(v)), owed, "vault balance != owed");
         }
+    }
+
+    /// every address that can hold a balance, address(0) last (a spender and a receiver, never an owner)
+    function _holders() internal view returns (address[7] memory) {
+        FlashCallee flash = h.flash();
+        return
+            [h.actors(0), h.actors(1), h.actors(2), address(h.hook()), address(flash), flash.LEDGER_PEER(), address(0)];
     }
 }

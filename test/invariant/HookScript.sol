@@ -151,19 +151,24 @@ abstract contract HookScript is Test {
 
     /// A function that keeps the lock, with arguments that would succeed for the hook token without it: 1% to 100% of
     /// what it holds in the ledger or in its wallet (approved to both vaults), 1 to 100 whole tokens out of a pool, or
-    /// 0.01 to 1 ether for depositETH, the only call sent with value.
+    /// 0.01 to 1 ether for depositETH, the only call sent with value. The exception is flashSwapThenPay, well formed
+    /// (so it reaches the lock) but bound to fail without it: the hook token has no callback.
     function _lockedCall(uint256 s) internal view returns (bytes memory, uint256) {
         (MockERC20 lo, MockERC20 hi) = _pair(uint8(s >> 8), 1);
         (address a, address b) = (address(lo), address(hi));
         (address x, address y) = (s >> 16) % 2 == 0 ? (a, b) : (b, a);
         uint256 pct = (s >> 24) % 100 + 1;
-        uint256 f = s % 8;
+        uint256 f = s % 9;
         uint256 t = block.timestamp;
         address[] memory path = new address[](2);
         (path[0], path[1]) = (x, y);
         if (f == 0) return (abi.encodeCall(IVault.withdraw, (x, _held(uint160(x), pct))), 0);
         if (f == 1) return (abi.encodeCall(IVault.swapInternal, (path, _held(uint160(x), pct), 0, t)), 0);
         if (f == 2) return (abi.encodeCall(IVault.swapExactOutInternal, (path, pct * 1e18, type(uint256).max, t)), 0);
+        if (f == 8) {
+            bytes memory call = abi.encodeCall(IVault.flashSwapThenPay, (path, pct * 1e18, type(uint256).max, x, "", t));
+            return (call, 0);
+        }
         if (f == 3) {
             (uint256 inA, uint256 inB) = (_held(uint160(a), pct), _held(uint160(b), pct));
             return (abi.encodeCall(IVault.addLiquidityInternal, (a, b, inA, inB, 0, 0, t)), 0);
