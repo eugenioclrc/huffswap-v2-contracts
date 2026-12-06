@@ -12,7 +12,8 @@ pragma solidity ^0.8.4;
 ///
 ///         During the callback the vault's pools on the path already hold their post-swap reserves, and its balance of
 ///         path[0] is short by amountIn: never price anything from the vault's spot reserves while a flash swap runs.
-///         No view tells whether one runs.
+///         No view tells whether one runs. Anyone can open this window for free, with no capital, so never price from
+///         the vault's spot reserves.
 ///
 ///         Check `msg.sender == vault` here, and gate the function that starts the flash swap to its owner. The
 ///         callback gets only amountIn and `data`: put the tokens and the outside route in `data`. amountInMax bounds

@@ -72,6 +72,24 @@ contract GasBurningCallee is IHuffSwapFlashCallee {
 /// flashSwapThenPay on both implementations: same success, return or revert data and vault logs (_same), and the same
 /// state seen from inside the callback. Each call also asserts the outcome it should have, so two vaults that fail
 /// the same way early never pass for coverage of the path behind that failure.
+/// A callee whose callback returns n bytes (first word 1) and pays by the approval _fund gave it.
+contract ReturningCallee {
+    uint256 public n;
+
+    function set(uint256 n_) external {
+        n = n_;
+    }
+
+    fallback() external {
+        uint256 len = n;
+        assembly {
+            for { let i := 0 } lt(i, len) { i := add(i, 0x20) } { mstore(i, not(0)) }
+            mstore(0, 1)
+            return(0, len)
+        }
+    }
+}
+
 contract HuffFlashSwapTest is HuffSwapFixture {
     error CalleeError(uint256 code);
 
@@ -213,6 +231,8 @@ contract HuffFlashSwapTest is HuffSwapFixture {
             _empty(_same(address(k), _withWord(base, dataPos, huge[i]))); // the length
         }
         _empty(_same(address(k), _withWord(base, dataPos, 33))); // ends 1 byte past calldatasize
+        // an offset that wraps the sum: off + 0x24 is 0 when off = MAX - 0x23, so only the 2^64 bound rejects it
+        _empty(_same(address(k), _withWord(base, DATA_OFFSET_WORD, MAX - 0x23)));
 
         // offsets into the head: the length is the word there
         _ok(_same(address(k), _withWord(base, DATA_OFFSET_WORD, 0x00))); // 0xc0, the path offset: ends in the path
@@ -401,6 +421,50 @@ contract HuffFlashSwapTest is HuffSwapFixture {
 
         k.arm(FlashCallee.Mode.ThirdPartyWei, "");
         _ok(_same(address(k), cd));
+        _agree();
+    }
+
+    /// A callback that returns n bytes, from none to 100,000, then pays: the return data is ignored, on both vaults.
+    function test_calleeReturnsDataThenPays() public {
+        ReturningCallee k = new ReturningCallee();
+        _fund(address(b), address(k), FUND);
+        uint256[9] memory sizes = [uint256(0), 1, 4, 31, 32, 33, 64, 1000, 100000];
+        for (uint256 i; i < sizes.length; i++) {
+            k.set(sizes[i]);
+            _ok(_same(address(k), _flash(_path(b, a), 1e18, carol, _pattern(i * 13))));
+        }
+        _agree();
+    }
+
+    /// A path element with bit 160 set reverts empty, even when amountOut is 0 (the element is read before the amount
+    /// is checked); then the revert order after the decoder: Overflow, InsufficientLiquidity, Expired, and a bad data
+    /// offset beating Expired.
+    function test_dirtyPathElementsAndOverflow() public {
+        FlashCallee k = _callee(FlashCallee.Mode.Approve, "", a, c);
+        address[] memory p3 = _path(a, b, c);
+        bytes memory good = _flash(p3, 1e18, carol, hex"aabb");
+        _ok(_same(address(k), good));
+        uint256 pathPos = _word(good, 0x00);
+        for (uint256 i; i < 3; i++) {
+            bytes memory cd = bytes.concat(good);
+            cd[4 + pathPos + 0x20 + 0x20 * i + 11] = 0x01; // bit 160 of element i
+            _empty(_same(address(k), cd));
+        }
+        bytes memory zero = _flash(p3, 0, carol, "");
+        bytes memory dirtyZero = bytes.concat(zero);
+        dirtyZero[4 + _word(zero, 0x00) + 0x20 + 0x40 + 11] = 0x01;
+        _empty(_same(address(k), dirtyZero));
+        assertEq(bytes4(_same(address(k), zero)), bytes4(keccak256("InsufficientOutputAmount()")));
+
+        (, uint256 rc) = _reserves(b, c);
+        assertEq(bytes4(_same(address(k), _flash(p3, rc - 1, carol, ""))), bytes4(keccak256("Overflow()")));
+        assertEq(bytes4(_same(address(k), _flash(p3, rc, carol, ""))), bytes4(keccak256("InsufficientLiquidity()")));
+
+        bytes memory expired =
+            abi.encodeCall(IVault.flashSwapThenPay, (p3, 1e18, MAX, address(sol), "", block.timestamp - 1));
+        assertEq(bytes4(_same(address(k), expired)), bytes4(keccak256("Expired()")));
+        expired = _withWord(expired, DATA_OFFSET_WORD, uint256(1) << 64);
+        _empty(_same(address(k), expired));
         _agree();
     }
 

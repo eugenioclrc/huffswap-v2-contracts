@@ -19,6 +19,12 @@ import {
     etchWETH
 } from "./mocks.sol";
 
+/// snapshotState/revertToState, which forge-std 1.8.2's Vm lacks (the deprecated snapshot/revertTo warn).
+interface VmState {
+    function snapshotState() external returns (uint256);
+    function revertToState(uint256) external returns (bool);
+}
+
 /// flashSwapThenPay: an exact-output swap that writes the pools, pushes the output, calls back msg.sender and only
 /// then pulls the input by approval. Pools a/b (100e18/50e18) and b/c (100e18/100e18), bob's liquidity.
 contract FlashSwapTest is Test {
@@ -152,12 +158,12 @@ contract FlashSwapTest is Test {
         uint256 quote = _in(1e18, rb, ra);
         deal(address(b), address(callee), 10e18);
 
-        uint256 snap = vm.snapshot();
+        uint256 snap = VmState(address(vm)).snapshotState();
         _fundWallet(alice, b, 10e18);
         vm.prank(alice);
         assertEq(vault.swapExactOut(_path(b, a), 1e18, MAX, bob, block.timestamp), quote);
         bytes memory twin = _poolState(a, b);
-        vm.revertTo(snap);
+        VmState(address(vm)).revertToState(snap);
 
         uint256 vaultB = b.balanceOf(address(vault));
         uint256 amountIn = callee.run(_path(b, a), 1e18, MAX, bob, "");
@@ -181,13 +187,13 @@ contract FlashSwapTest is Test {
         uint256 quote = _in(midB, rcBC, rbBC);
         deal(address(c), address(callee), 10e18);
 
-        uint256 snap = vm.snapshot();
+        uint256 snap = VmState(address(vm)).snapshotState();
         _fundWallet(alice, c, 10e18);
         vm.prank(alice);
         assertEq(vault.swapExactOut(_path(c, b, a), 1e18, MAX, bob, block.timestamp), quote);
         bytes memory twinAB = _poolState(a, b);
         bytes memory twinBC = _poolState(b, c);
-        vm.revertTo(snap);
+        VmState(address(vm)).revertToState(snap);
 
         uint256 vaultC = c.balanceOf(address(vault));
         vm.recordLogs();
