@@ -69,7 +69,7 @@ These are stated and argued in comments, and exercised by the tests and invarian
 
 ## Memory rules
 
-The port has no free memory pointer ([template.huff:89-92](../../src/vault/huff/template.huff#L89)). Memory has two regions, and one call frame that can span both:
+The port has no free memory pointer ([template.huff:89-94](../../src/vault/huff/template.huff#L89)). Memory has two regions, and one call frame that can span both:
 
 | Range | Use | Rule |
 |---|---|---|
@@ -149,18 +149,18 @@ The reference has no fallback and no `receive`. Both implementations therefore r
 
 ### The build.sh check
 
-The hash is collision-free only for the current selector set ([Vault.huff:59-60](../../src/Vault.huff#L59)). `build.sh` checks the source text after it compiles `src/Vault.huff` ([build.sh:54-76](../../build.sh#L54)). For each `#define function` except `swapInternal`, it computes the selector with `cast sig` and the bucket with the same formula ([build.sh:64](../../build.sh#L64)). It fails when:
+The hash is collision-free only for the current selector set ([Vault.huff:59-61](../../src/Vault.huff#L59)). `build.sh` checks the source text after it compiles `src/Vault.huff` ([build.sh:54-76](../../build.sh#L54)). For each `#define function` except `swapInternal`, it computes the selector with `cast sig` and the bucket with the same formula ([build.sh:64](../../build.sh#L64)). It fails when:
 
 - two selectors share a bucket ([build.sh:69](../../build.sh#L69));
 - the selector's re-check is missing, appears more than once, or is not on the line right under `jt_N:` ([build.sh:70](../../build.sh#L70)); the expected re-check is `SEL_NONPAYABLE(__FUNC_SIG(name))`, or the selector-only form for `depositETH()` alone ([build.sh:65-66](../../build.sh#L65));
 - bucket `N` of `VAULT_DISPATCH` is not `jt_N` ([build.sh:71](../../build.sh#L71));
 - an empty bucket holds anything but `not_found` ([build.sh:74-76](../../build.sh#L74)).
 
-The multiplier and shift appear twice, in `MAIN` and in `build.sh`. A new function needs a free bucket, or a new multiplier and shift, new `jt_N` labels and the same change in both places ([Vault.huff:59-60](../../src/Vault.huff#L59)).
+The multiplier and shift appear twice, in `MAIN` and in `build.sh`. A new function needs a free bucket, or a new multiplier and shift, new `jt_N` labels and the same change in both places ([Vault.huff:59-61](../../src/Vault.huff#L59)).
 
 ## Where to read next
 
-- [01-overview.md](01-overview.md): The vault's design: pools as storage records, one ledger, wallet and internal variants, multi-hop and exact-output flow, ETH, events, reentrancy.
+- [01-overview.md](01-overview.md): The vault's design: pools as storage records, one ledger, wallet and internal variants, multi-hop and exact-output flow, the flash swap, ETH, events, reentrancy.
 - [02-two-implementations.md](02-two-implementations.md): How the Solidity reference and the BALLS/Huff port are kept equivalent: what "same" means, the one accepted deviation, the five test layers, the long campaign and the halmos status.
 - [03-balls-to-huff.md](03-balls-to-huff.md): The toolchain: .balls fns to Huff macros, extern effects, hand-written macros and callbacks, the stack convention, parameter-order commits, the build.sh cache and dispatcher check.
 - [05-gas.md](05-gas.md): Gas: a summary of how README's figures are measured, why the vault costs less than Uniswap V2, why the port costs less than the Solidity vault, and the runtime-size cost.

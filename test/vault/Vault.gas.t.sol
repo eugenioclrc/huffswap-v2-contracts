@@ -309,8 +309,8 @@ contract FlashBot {
         IERC20(token).approve(spender, type(uint256).max);
     }
 
-    /// flashSwapThenPay with an empty `data`: the output comes to the bot, the callback approves the input, the vault
-    /// pulls it.
+    /// flashSwapThenPay with an empty `data`: the output comes to the bot, the callback does nothing, and the vault
+    /// pulls the input on the bot's standing approval.
     function flash(address[] calldata path, uint256 amountOut) external returns (uint256 gasUsed, uint256 amountIn) {
         uint256 g = gasleft();
         amountIn = vault.flashSwapThenPay(path, amountOut, type(uint256).max, address(this), "", block.timestamp);
@@ -622,7 +622,7 @@ contract VaultGasTest is Test {
 
     /// flashSwapThenPay against the same trade done as a zero-fee loan of the input followed by swapExactOut, for the
     /// amountOut that AMOUNT_IN buys on exact input (forge test --mt test_gasFlashSwap -vv). The flash row is the call
-    /// on the vault, callback included (it approves the vault for amountIn, zero to non-zero). The loan row is the
+    /// on the vault, callback included (empty: the bot's standing approval pays the pull). The loan row is the
     /// call on the lender: transfer of the input to the bot, the callback that runs swapExactOut from the bot's
     /// wallet (its approvals to the vault are standing) and the repayment pulled back. Both must charge what
     /// Router02 does.

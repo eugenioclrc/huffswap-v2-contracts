@@ -161,7 +161,7 @@ The size is not attributed to any one choice. Two things make the code larger: e
 
 ## The flash swap against a loan
 
-`flashSwapThenPay` gives the caller the output before it pays ([01-overview.md](01-overview.md#flash-swap-the-output-before-the-payment)). Without it, the same trade borrows the input from an outside lender and swaps it with `swapExactOut`. README's [Flash swap against a loan](../../README.md#flash-swap-against-a-loan) rows measure both, from two instances of one bot contract, against a zero-fee lender stub that only transfers the input out, calls back and pulls it back. Net of the loan's refund of 5,600, the flash swap costs 16,252 / 16,582 gas less for one hop and 16,493 / 16,823 less for two (default build). That gap is the loan's own work, measured on a stub that is a lower bound on what an outside lender costs; it does not make the swap itself cheaper.
+`flashSwapThenPay` gives the caller the output before it pays ([01-overview.md](01-overview.md#flash-swap-the-output-before-the-payment)). Without it, the same trade borrows the input from an outside lender and swaps it with `swapExactOut`. README's [Flash swap against a loan](../../README.md#flash-swap-against-a-loan) rows measure both, from two instances of one bot contract, against a zero-fee lender stub that only transfers the input out, calls back and pulls it back. Net of the loan's refund of 5,600, the flash swap costs 16,252 / 16,582 gas less for one hop and 16,493 / 16,823 less for two (Solidity / BALLS/Huff, default run). That gap is the loan's own work, measured on a stub that is a lower bound on what an outside lender costs; it does not make the swap itself cheaper.
 
 ## What these figures do not claim
 
@@ -171,7 +171,7 @@ The size is not attributed to any one choice. Two things make the code larger: e
 
 ## Where to read next
 
-- [01-overview.md](01-overview.md): The vault's design: pools as storage records, one ledger, wallet and internal variants, multi-hop and exact-output flow, ETH, events, reentrancy.
+- [01-overview.md](01-overview.md): The vault's design: pools as storage records, one ledger, wallet and internal variants, multi-hop and exact-output flow, the flash swap, ETH, events, reentrancy.
 - [02-two-implementations.md](02-two-implementations.md): How the Solidity reference and the BALLS/Huff port are kept equivalent: what "same" means, the one accepted deviation, the five test layers, the long campaign and the halmos status.
 - [03-balls-to-huff.md](03-balls-to-huff.md): The toolchain: .balls fns to Huff macros, extern effects, hand-written macros and callbacks, the stack convention, parameter-order commits, the build.sh cache and dispatcher check.
 - [04-layout.md](04-layout.md): The port's internals: storage layout and tagged slots, the five invariants, memory rules, the lock, and the dispatcher.
