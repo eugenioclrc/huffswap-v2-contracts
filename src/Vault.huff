@@ -4,7 +4,7 @@
 ///         build, tests); the function bodies are the BALLS macros assembled into src/vault/huff/main.huff.
 #include "src/vault/huff/main.huff"
 
-// The reference's 29 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
+// The reference's 30 external functions (forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault
 // methodIdentifiers). MAIN takes every selector from them with __FUNC_SIG(name); each body writes its own return data
 // (hence the placeholder `returns ()`). build.sh reads them to check the dispatcher below.
 #define function MINIMUM_LIQUIDITY() nonpayable returns ()
@@ -16,6 +16,7 @@
 #define function balanceOf(address,uint256) nonpayable returns ()
 #define function deposit(address,uint256) nonpayable returns ()
 #define function depositETH() payable returns ()
+#define function flashSwapThenPay(address[],uint256,uint256,address,bytes,uint256) nonpayable returns ()
 #define function isOperator(address,address) nonpayable returns ()
 #define function oracles(bytes32) nonpayable returns ()
 #define function poolId(address,address) nonpayable returns ()
@@ -56,11 +57,12 @@
 // value itself); build.sh accepts that only for it. build.sh fails on a collision, when a selector's bucket N does
 // not hold jt_N or its re-check is not right under jt_N:, and when an empty bucket holds anything but not_found.
 // ponytail: the hash is perfect only for this selector set; another function needs a free bucket, or a new
-// (M, shift), new jt_N labels and the same change in build.sh's check. Bucket 24 is free.
+// (M, shift), new jt_N labels and the same change in build.sh's check. A new selector's bucket must be a
+// `not_found` word.
 #define jumptable__packed VAULT_DISPATCH {
     not_found not_found not_found not_found not_found not_found jt_6 not_found
     not_found not_found not_found not_found jt_12 jt_13 not_found jt_15
-    jt_16 not_found jt_18 jt_19 jt_20 not_found not_found jt_23
+    jt_16 not_found jt_18 jt_19 jt_20 not_found jt_22 jt_23
     not_found jt_25 jt_26 jt_27 not_found not_found not_found not_found
     jt_32 not_found not_found jt_35 jt_36 jt_37 jt_38 jt_39
     jt_40 not_found not_found not_found not_found not_found jt_46 jt_47
@@ -135,6 +137,11 @@
     jt_12:
       __FUNC_SIG(depositETH) sub not_found jumpi
       DEPOSIT_ETH()
+
+    // flashSwapThenPay(address[],uint256,uint256,address,bytes,uint256)
+    jt_22:
+      SEL_NONPAYABLE(__FUNC_SIG(flashSwapThenPay))
+      FLASH_SWAP_THEN_PAY()
 
     // isOperator(address,address)
     jt_46:

@@ -17,7 +17,7 @@
 ///        src/vault/huff/Liquidity.balls  addLiquidity(Internal), removeLiquidity(Internal), the pool update
 ///        src/vault/huff/Swap.balls       swapInternal, swapExactIn, swapToInternal, swapFromInternal, one hop
 ///        src/vault/huff/SwapOut.balls    swapExactOut, swapExactOutInternal, swapExactOutToInternal,
-///                                        swapExactOutFromInternal, one exact-output hop
+///                                        swapExactOutFromInternal, flashSwapThenPay, one exact-output hop
 ///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY, WETH
 ///        src/libraries/*.huff            the repo's shared macros: REQUIRE (Errors), MIN / SQRT / TERNARY
 ///                                        (SafeMath), ERC20_TRANSFER (SafeERC20), LOCK / UNLOCK (ReentrancyGuard)
@@ -89,7 +89,9 @@
 ///      Memory. There is no free memory pointer. Scratch (0x00..0x7f) holds slot preimages, token calls, event
 ///      data and return data; each write is consumed (hashed, logged, sent or returned) before the next one
 ///      overwrites it. Liquidity.balls keeps a per-call frame at 0x80..0x17f (map in its header) across its
-///      token calls, so no macro it calls writes at 0x80 or above.
+///      token calls, so no macro it calls writes at 0x80 or above. flashSwapThenPay builds its callback's
+///      calldata at 0x1c..0x80 + ceil32(len), len the length of its `bytes data` (SwapOut.balls); that frame is
+///      dead once the call returns.
 ///
 ///      Conventions. Stack comments list the bottom first and the top last: [a, b, top]. When BALLS calls a
 ///      macro F(x, y, z), x ends on top, so F sees [z, y, x]; a fn's first return value is left on top.
@@ -126,6 +128,7 @@
 #define constant TRANSFER_SIG = __FUNC_SIG("transfer(address,uint256)")
 #define constant TRANSFER_WORD = ([TRANSFER_SIG] * 0x1000000000000000000000000)
 #define constant TRANSFER_FROM_SIG = __FUNC_SIG("transferFrom(address,address,uint256)")
+#define constant FLASH_CALLBACK_SIG = __FUNC_SIG("huffSwapFlashCallback(uint256,bytes)")
 
 // The reference's events.
 #define event Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)

@@ -7,6 +7,7 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {IVault} from "./IVault.sol";
+import {deployVault} from "../Deploy.sol";
 import {
     ConstructorFlashCaller,
     ExtraInflowToken,
@@ -546,5 +547,12 @@ contract FlashSwapTest is Test {
         assertEq(b.balanceOf(address(callee)), 0);
         vm.expectRevert(custom);
         callee.run(_path(b, a), 1e18, MAX, bob, "");
+    }
+}
+
+/// The whole FlashSwap suite on the Huff port.
+contract FlashSwapTestHuff is FlashSwapTest {
+    function _deployVault() internal override returns (HuffSwapVault) {
+        return HuffSwapVault(deployVault(vm));
     }
 }

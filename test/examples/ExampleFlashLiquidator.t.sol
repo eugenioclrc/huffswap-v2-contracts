@@ -7,6 +7,7 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {ExampleFlashLiquidator} from "src/examples/ExampleFlashLiquidator.sol";
 import {etchWETH} from "../vault/mocks.sol";
+import {deployVault} from "../Deploy.sol";
 
 /// A lender with a fixed 1:1 price: it pulls `repay` of the debt token and pays repay * (1 + bonusBps) of collateral.
 contract MockLender {
@@ -130,5 +131,12 @@ contract ExampleFlashLiquidatorTest is Test {
         vm.prank(address(vault));
         vm.expectRevert(ExampleFlashLiquidator.NotInProgress.selector);
         liq.huffSwapFlashCallback(1e18, "");
+    }
+}
+
+/// The example liquidator on the Huff port.
+contract ExampleFlashLiquidatorTestHuff is ExampleFlashLiquidatorTest {
+    function _deployVault() internal override returns (HuffSwapVault) {
+        return HuffSwapVault(deployVault(vm));
     }
 }

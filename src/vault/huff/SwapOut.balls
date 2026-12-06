@@ -1,5 +1,5 @@
-// SwapOut.balls: the vault's four multi-hop exact-output swaps and the single-pool hop they repeat, run from the
-// last pool of the path to the first.
+// SwapOut.balls: the vault's four multi-hop exact-output swaps, the flash swap built on them (flashSwapThenPay)
+// and the single-pool hop they repeat, run from the last pool of the path to the first.
 //
 // Reference: src/vault/HuffSwapVault.sol (and _pullUncapped in src/vault/VaultLedger.sol). Each fn below mirrors
 // one piece of it:
@@ -7,14 +7,18 @@
 //   SWAP_EXACT_OUT_TO_INTERNAL    swapExactOutToInternal     wallet (pull)    -> internal balance
 //   SWAP_EXACT_OUT                swapExactOut               wallet (pull)    -> `to` (transfer)
 //   SWAP_EXACT_OUT_FROM_INTERNAL  swapExactOutFromInternal   internal balance -> `to` (transfer)
+//   FLASH_SWAP_THEN_PAY           flashSwapThenPay           `to` (transfer), callback, then wallet (pull)
 //   _ROUTE_OUT: HOPS_OUT (template.huff), then the amountInMax check     _routeOut
 //   _HOP_OUT_01 / _HOP_OUT_10, with _POOL_ID and _QUOTE_IN               _swapOut, one fn per direction
 //   _PULL_EXACT, on _PULL_UNCAPPED (Ledger.balls)                        _pullExact on _pullUncapped
+//   _BAD_BYTES: the decoder's checks of `bytes data`                     abi.decode of flashSwapThenPay
+//   _FLASH_CALLBACK                                                      huffSwapFlashCallback(amountIn, data)
 // The rest is Swap.balls': the argument checks (_DECODE_PATH, _CHECK_PATH, _CHECK_TO), the pool
 // update and the Swap event (_SWAP_UPDATE, _EMIT_SWAP: _swapOut ends like _swap) and the locked tail (_FINISH).
 //
-// Relies on: template.huff (HOPS_OUT and its branch, LOAD_ADDRESS, CHECK_UNLOCKED, MASK112), Swap.balls (the fns
-// above), Ledger.balls (_PULL_UNCAPPED, _CREDIT, _DEBIT) and src/libraries (REQUIRE, LOCK, ERC20_TRANSFER).
+// Relies on: template.huff (HOPS_OUT and its branch, LOAD_ADDRESS, CHECK_UNLOCKED, REVERT_EMPTY_IF,
+// BUBBLE_REVERT_UNLESS, MASK112, MASK64, FLASH_CALLBACK_SIG), Swap.balls (the fns above), Ledger.balls
+// (_PULL_UNCAPPED, _CREDIT, _DEBIT) and src/libraries (REQUIRE, LOCK, ERC20_TRANSFER).
 //
 // How the hop loop plugs in. BALLS has no loops, so the loop over the path is the hand-written macro HOPS_OUT in
 // template.huff, called by _ROUTE_OUT. It walks the path backwards and calls back into this file by name:
@@ -34,11 +38,17 @@
 // Calldata (selector at 0x00, then the ABI head):
 //   0x04 offset of path, relative to 0x04     0x24 amountOut     0x44 amountInMax
 //   0x64 deadline (4-argument functions) or to (5-argument functions)     0x84 deadline (5-argument functions)
+//   flashSwapThenPay, 6 arguments: 0x64 to     0x84 offset of data, relative to 0x04     0xa4 deadline; the
+//   length of data at 0x04 + offset, its bytes from 0x24 + offset
 //   firstPos and lastPos are the calldata positions of path[0] and of the last element, as in Swap.balls.
 //
 // Memory: as in Swap.balls, scratch only: the poolId preimage (0x00..0x3f), the Sync data (0x00..0x3f), the
 // Swap data (0x00..0x7f), the balance slot preimage of _DEBIT / _CREDIT (0x00..0x3f), the token calls of
-// _PULL_UNCAPPED (0x00..0x7f) and ERC20_TRANSFER (0x00..0x53), and the return word (0x00..0x1f).
+// _PULL_UNCAPPED (0x00..0x7f) and ERC20_TRANSFER (0x00..0x53), and the return word (0x00..0x1f). One more for
+// flashSwapThenPay, _FLASH_CALLBACK's call frame, 0x1c..0x80 + ceil32(len): the selector (0x1c..0x1f), amountIn
+// (0x20), the offset of data, 0x40 (0x40), len (0x60), then data and its zero padding from 0x80, as
+// abi.encodeCall(huffSwapFlashCallback, (amountIn, data)) lays them out. It is dead once the call returns:
+// _PULL_EXACT and _FINISH only use scratch.
 //
 // Storage (layout in template.huff): the pool word and the oracle slots of every pool on the path, the caller's
 // balance of path[0] or of the last token (through _DEBIT / _CREDIT), and the transient lock LOCKED_SLOT.
@@ -46,11 +56,12 @@
 // Revert order. The revert data must match the reference byte for byte, so the checks run in the reference's
 // order and the first failing one wins:
 //   1. the ABI decoder, empty revert: short calldata, a `to` with dirty upper bits, a path offset or length
-//      above 2^64 - 1, path elements past the end of calldata (_DECODE_PATH); a call with value is rejected
-//      before, by the dispatcher in src/Vault.huff, also with empty data
+//      above 2^64 - 1, path elements past the end of calldata (_DECODE_PATH), and for flashSwapThenPay a data
+//      offset or length above 2^64 - 1 or data past the end of calldata (_BAD_BYTES); a call with value is
+//      rejected before, by the dispatcher in src/Vault.huff, also with empty data
 //   2. Expired() = 0x203d82d8, the ensure modifier (listed before nonReentrant)
 //   3. Reentrancy() = 0xab143c06, the nonReentrant modifier, then InvalidPath() = 0x20db8267
-//   4. InvalidReceiver() = 0x1e4ec46b (swapExactOut, swapExactOutFromInternal)
+//   4. InvalidReceiver() = 0x1e4ec46b (swapExactOut, swapExactOutFromInternal, flashSwapThenPay)
 //   5. per hop, from the last pool to the first (hop i is the pool of path[i - 1] and path[i]): one of its two
 //      elements with dirty upper bits (empty); on the last pool, InsufficientOutputAmount() = 0x42301c23 for
 //      amountOut 0 (every other pool is asked for the input of the hop after it, 1 or more); then
@@ -62,11 +73,17 @@
 //      TransferFromFailed() = 0x7939f424, Panic(0x11) when the balance went down, InsufficientInputAmount() =
 //      0x098fb561 when nothing arrived, and InsufficientInputAmount() again when what arrived is not amountIn
 //   8. the output side: _CREDIT's Panic(0x11), or ERC20_TRANSFER's TransferFailed() = 0x90b8ec18
+// flashSwapThenPay runs 1-6, then, in this order: the output side (ERC20_TRANSFER's TransferFailed()); the
+// callback, an empty revert when msg.sender has no code (the reference's extcodesize test before a high-level
+// call), else the callee's revert data, whole; then the input side, _PULL_EXACT's reverts of step 7.
 //
 // Late payment. The pull and the output transfer run with the lock held (LOCK), so a token hook that calls a
 // locked function reverts Reentrancy(); the four ledger-only functions have no lock and run. So no balance or pool
 // value read before a token call is used after it: _DEBIT and _CREDIT read their slot afresh, and what crosses
-// the calls is amountIn, amountOut, the two token addresses and the receiver.
+// the calls is amountIn, amountOut, the two token addresses and the receiver. flashSwapThenPay pays the same way
+// after arbitrary code, its callback, which also runs under the lock and reaches the same four functions: the
+// pull is the same _PULL_EXACT, which reads the vault's balance right before and right after its own
+// transferFrom, so what the callback sent to the vault does not count as payment.
 //
 // Dirty bits (invariant 1 in template.huff). Every path element is read with LOAD_ADDRESS (empty revert, like
 // Solidity's decoder on access) by the first hop that uses it, before it can reach a hash: path[n - 1] and
@@ -90,9 +107,13 @@ extern _POOL_ID() stack(2, 1) writes(MEMORY)                             // Swap
 extern _SWAP_UPDATE() stack(4, 0) writes(CONTROL_FLOW, STORAGE, MEMORY, RECEIPT_LOGS) // Swap.balls
 extern _EMIT_SWAP() stack(5, 0) writes(MEMORY, RECEIPT_LOGS)             // Swap.balls
 extern _FINISH() stack(1, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)       // Swap.balls
+extern REVERT_EMPTY_IF() stack(1, 0) writes(CONTROL_FLOW)                // template.huff
+extern BUBBLE_REVERT_UNLESS() stack(1, 0) writes(CONTROL_FLOW, MEMORY)   // template.huff
 
 // Constants (template.huff).
 const MASK112
+const MASK64
+const FLASH_CALLBACK_SIG
 
 // ---------------------------------------------------------------------------------------------------------
 // One hop (_swapOut in the reference)
@@ -263,5 +284,62 @@ fn SWAP_EXACT_OUT_FROM_INTERNAL() -> () {
     // the hops checked every element
     _DEBIT(caller(), calldataload(firstPos), amountIn)
     ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
+    _FINISH(amountIn)
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// flashSwapThenPay
+// ---------------------------------------------------------------------------------------------------------
+
+/// The ABI decoder's checks of flashSwapThenPay's `bytes data` (calldata 0x84, as in the header): bad is non-zero
+/// when the offset or the length is above 2^64 - 1 or the bytes end past calldata. A length word that is itself
+/// past calldata fails the last test, since off + 0x24 is then already above calldatasize. Both are below 2^64
+/// when the sum counts, so it cannot wrap.
+fn _BAD_BYTES() -> (bad) {
+    off = calldataload(0x84)
+    len = calldataload(add(off, 0x04))
+    bad = or(gt(or(off, len), MASK64), gt(add(add(off, 0x24), len), calldatasize()))
+}
+
+/// IHuffSwapFlashCallee(msg.sender).huffSwapFlashCallback(amountIn, data): empty revert when msg.sender has no
+/// code (the reference's extcodesize test), else a call with all the gas left and no value, whose revert data
+/// comes back whole. The calldata is built in the frame the header describes (0x1c..0x80 + ceil32(len)); the
+/// padding word is written before data is copied over it, so the bytes after data are zero. The return data is
+/// ignored, as the reference's call to a function that returns nothing ignores it.
+fn _FLASH_CALLBACK(amountIn) -> () {
+    REVERT_EMPTY_IF(iszero(extcodesize(caller())))
+    off = calldataload(0x84)
+    len = calldataload(add(off, 0x04))
+    mstore(0x00, FLASH_CALLBACK_SIG)
+    mstore(0x20, amountIn)
+    mstore(0x40, 0x40)
+    mstore(0x60, len)
+    mstore(add(0x80, len), 0x00)
+    calldatacopy(0x80, add(off, 0x24), len)
+    ok = call(gas(), caller(), 0x00, 0x1c, add(0x64, and(add(len, 0x1f), not(0x1f))), 0x00, 0x00)
+    BUBBLE_REVERT_UNLESS(ok)
+}
+
+/// flashSwapThenPay(address[] path, uint256 amountOut, uint256 amountInMax, address to, bytes data,
+/// uint256 deadline) returns (uint256 amountIn), selector 0x5474c78a.
+/// Swaps along the path for amountOut of the last token and transfers it to `to`, calls
+/// huffSwapFlashCallback(amountIn, data) on msg.sender, then pulls exactly the input of path[0] from the caller's
+/// wallet. The pools are written before the callback, so the callback sees them after the swap.
+/// Reverts: the header's revert order, with its flashSwapThenPay tail.
+fn FLASH_SWAP_THEN_PAY() -> () {
+    firstPos = add(calldataload(0x04), 0x24)
+    receiver = calldataload(0x64)
+    // a receiver with dirty upper bits and a malformed `data` fail the decoder too
+    lastPos = _DECODE_PATH(or(or(lt(calldatasize(), 0xc4), shr(0xa0, receiver)), _BAD_BYTES()), firstPos)
+    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
+    LOCK()
+    _CHECK_PATH(firstPos, lastPos)
+    _CHECK_TO(receiver)
+    amountOut = calldataload(0x24)
+    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    // the hops checked every element
+    ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
+    _FLASH_CALLBACK(amountIn)
+    _PULL_EXACT(calldataload(firstPos), amountIn)
     _FINISH(amountIn)
 }

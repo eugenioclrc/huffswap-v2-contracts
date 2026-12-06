@@ -17,7 +17,7 @@
 ///        src/vault/huff/Liquidity.balls  addLiquidity(Internal), removeLiquidity(Internal), the pool update
 ///        src/vault/huff/Swap.balls       swapInternal, swapExactIn, swapToInternal, swapFromInternal, one hop
 ///        src/vault/huff/SwapOut.balls    swapExactOut, swapExactOutInternal, swapExactOutToInternal,
-///                                        swapExactOutFromInternal, one exact-output hop
+///                                        swapExactOutFromInternal, flashSwapThenPay, one exact-output hop
 ///        src/vault/huff/Views.balls      the getters, poolId, supportsInterface, MINIMUM_LIQUIDITY, WETH
 ///        src/libraries/*.huff            the repo's shared macros: REQUIRE (Errors), MIN / SQRT / TERNARY
 ///                                        (SafeMath), ERC20_TRANSFER (SafeERC20), LOCK / UNLOCK (ReentrancyGuard)
@@ -89,7 +89,9 @@
 ///      Memory. There is no free memory pointer. Scratch (0x00..0x7f) holds slot preimages, token calls, event
 ///      data and return data; each write is consumed (hashed, logged, sent or returned) before the next one
 ///      overwrites it. Liquidity.balls keeps a per-call frame at 0x80..0x17f (map in its header) across its
-///      token calls, so no macro it calls writes at 0x80 or above.
+///      token calls, so no macro it calls writes at 0x80 or above. flashSwapThenPay builds its callback's
+///      calldata at 0x1c..0x80 + ceil32(len), len the length of its `bytes data` (SwapOut.balls); that frame is
+///      dead once the call returns.
 ///
 ///      Conventions. Stack comments list the bottom first and the top last: [a, b, top]. When BALLS calls a
 ///      macro F(x, y, z), x ends on top, so F sees [z, y, x]; a fn's first return value is left on top.
@@ -126,6 +128,7 @@
 #define constant TRANSFER_SIG = __FUNC_SIG("transfer(address,uint256)")
 #define constant TRANSFER_WORD = ([TRANSFER_SIG] * 0x1000000000000000000000000)
 #define constant TRANSFER_FROM_SIG = __FUNC_SIG("transferFrom(address,address,uint256)")
+#define constant FLASH_CALLBACK_SIG = __FUNC_SIG("huffSwapFlashCallback(uint256,bytes)")
 
 // The reference's events.
 #define event Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)
@@ -2131,6 +2134,58 @@
 
 
 // balls-insert-start
+#define macro FLASH_SWAP_THEN_PAY() = takes(0) returns(0) {
+    // takes:                      []
+    0x64                        // [0x64]
+    calldataload                // [receiver]
+    0x4                         // [receiver, 0x4]
+    calldataload                // [receiver, calldataload(0x4)]
+    0x24                        // [receiver, calldataload(0x4), 0x24]
+    add                         // [receiver, firstPos]
+    0xa4                        // [receiver, firstPos, 0xa4]
+    0x24                        // [receiver, firstPos, 0xa4, 0x24]
+    calldataload                // [receiver, firstPos, 0xa4, amountOut]
+    dup3                        // [receiver, firstPos, 0xa4, amountOut, firstPos]
+    dup2                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut]
+    dup5                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos]
+    _BAD_BYTES()                // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>()]
+    0xc4                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), 0xc4]
+    calldatasize                // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), 0xc4, calldatasize()]
+    lt                          // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), lt(calldatasize(), 0xc4)]
+    dup9                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), lt(calldatasize(), 0xc4), receiver]
+    0xa0                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), lt(calldatasize(), 0xc4), receiver, 0xa0]
+    shr                         // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), lt(calldatasize(), 0xc4), shr(0xa0, receiver)]
+    or                          // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, _BAD_BYTES<>(), or(shr(0xa0, receiver), lt(calldatasize(), 0xc4))]
+    or                          // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, firstPos, or(or(shr(0xa0, receiver), lt(calldatasize(), 0xc4)), _BAD_BYTES<>())]
+    _DECODE_PATH()              // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, lastPos]
+    dup1                        // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, lastPos, lastPos]
+    calldataload                // [receiver, firstPos, 0xa4, amountOut, firstPos, amountOut, lastPos, calldataload(lastPos)]
+    swap5                       // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, 0xa4]
+    calldataload                // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, calldataload(0xa4)]
+    timestamp                   // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, calldataload(0xa4), timestamp()]
+    gt                          // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, gt(timestamp(), calldataload(0xa4))]
+    iszero                      // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, iszero(gt(timestamp(), calldataload(0xa4)))]
+    REQUIRE(__FUNC_SIG(Expired))
+    //                             [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos]
+    dup7                        // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, receiver]
+    dup2                        // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, receiver, lastPos]
+    dup8                        // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, receiver, lastPos, firstPos]
+    LOCK()                      // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, receiver, lastPos, firstPos]
+    _CHECK_PATH()               // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos, receiver]
+    _CHECK_TO()                 // [receiver, firstPos, calldataload(lastPos), amountOut, firstPos, amountOut, lastPos]
+    _ROUTE_OUT()                // [receiver, firstPos, calldataload(lastPos), amountOut, amountIn]
+    swap4                       // [amountIn, firstPos, calldataload(lastPos), amountOut, receiver]
+    ERC20_TRANSFER()            // [amountIn, firstPos]
+    dup2                        // [amountIn, firstPos, amountIn]
+    swap1                       // [amountIn, amountIn, firstPos]
+    calldataload                // [amountIn, amountIn, calldataload(firstPos)]
+    dup3                        // [amountIn, amountIn, calldataload(firstPos), amountIn]
+    _FLASH_CALLBACK()           // [amountIn, amountIn, calldataload(firstPos)]
+    _PULL_EXACT()               // [amountIn]
+    _FINISH()                   // []
+    // returns:                    []
+}
+
 #define macro SWAP_EXACT_OUT() = takes(0) returns(0) {
     // takes:                      []
     0x4                         // [0x4]
@@ -2306,6 +2361,81 @@
     caller                      // [amountIn, amountOut, calldataload(lastPos), caller()]
     _CREDIT()                   // [amountIn]
     _FINISH()                   // []
+    // returns:                    []
+}
+
+#define macro _BAD_BYTES() = takes(0) returns(1) {
+    // takes:                      []
+    0x84                        // [0x84]
+    calldataload                // [off]
+    calldatasize                // [off, calldatasize()]
+    dup2                        // [off, calldatasize(), off]
+    0x4                         // [off, calldatasize(), off, 0x4]
+    add                         // [off, calldatasize(), add(0x4, off)]
+    calldataload                // [off, calldatasize(), len]
+    0x24                        // [off, calldatasize(), len, 0x24]
+    dup4                        // [off, calldatasize(), len, 0x24, off]
+    dup3                        // [off, calldatasize(), len, 0x24, off, len]
+    or                          // [off, calldatasize(), len, 0x24, or(len, off)]
+    [MASK64]                    // [off, calldatasize(), len, 0x24, or(len, off), MASK64]
+    lt                          // [off, calldatasize(), len, 0x24, lt(MASK64, or(len, off))]
+    swap4                       // [lt(MASK64, or(len, off)), calldatasize(), len, 0x24, off]
+    add                         // [lt(MASK64, or(len, off)), calldatasize(), len, add(off, 0x24)]
+    add                         // [lt(MASK64, or(len, off)), calldatasize(), add(add(off, 0x24), len)]
+    gt                          // [lt(MASK64, or(len, off)), gt(add(add(off, 0x24), len), calldatasize())]
+    or                          // [bad]
+    // returns:                    [bad]
+}
+
+#define macro _FLASH_CALLBACK() = takes(1) returns(0) {
+    // takes:                      [amountIn]
+    caller                      // [amountIn, caller()]
+    extcodesize                 // [amountIn, extcodesize(caller())]
+    iszero                      // [amountIn, iszero(extcodesize(caller()))]
+    REVERT_EMPTY_IF()           // [amountIn]
+    0x20                        // [amountIn, 0x20]
+    [FLASH_CALLBACK_SIG]        // [amountIn, 0x20, FLASH_CALLBACK_SIG]
+    0x0                         // [amountIn, 0x20, FLASH_CALLBACK_SIG, 0x0]
+    mstore                      // [amountIn, 0x20]
+    mstore                      // []
+    0x0                         // [0x0]
+    0x0                         // [0x0, 0x0]
+    0x84                        // [0x0, 0x0, 0x84]
+    calldataload                // [0x0, 0x0, off]
+    0x4                         // [0x0, 0x0, off, 0x4]
+    dup2                        // [0x0, 0x0, off, 0x4, off]
+    add                         // [0x0, 0x0, off, add(off, 0x4)]
+    calldataload                // [0x0, 0x0, off, len]
+    dup1                        // [0x0, 0x0, off, len, len]
+    swap2                       // [0x0, 0x0, len, len, off]
+    0x24                        // [0x0, 0x0, len, len, off, 0x24]
+    add                         // [0x0, 0x0, len, len, add(0x24, off)]
+    0x80                        // [0x0, 0x0, len, len, add(0x24, off), 0x80]
+    0x0                         // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0]
+    0x80                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, 0x80]
+    0x40                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, 0x80, 0x40]
+    0x40                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, 0x80, 0x40, 0x40]
+    mstore                      // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, 0x80]
+    dup6                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, 0x80, len]
+    add                         // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, add(len, 0x80)]
+    dup6                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, add(len, 0x80), len]
+    0x60                        // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, add(len, 0x80), len, 0x60]
+    mstore                      // [0x0, 0x0, len, len, add(0x24, off), 0x80, 0x0, add(len, 0x80)]
+    mstore                      // [0x0, 0x0, len, len, add(0x24, off), 0x80]
+    calldatacopy                // [0x0, 0x0, len]
+    0x1f                        // [0x0, 0x0, len, 0x1f]
+    add                         // [0x0, 0x0, add(0x1f, len)]
+    0x1f                        // [0x0, 0x0, add(0x1f, len), 0x1f]
+    not                         // [0x0, 0x0, add(0x1f, len), not(0x1f)]
+    and                         // [0x0, 0x0, and(not(0x1f), add(0x1f, len))]
+    0x64                        // [0x0, 0x0, and(not(0x1f), add(0x1f, len)), 0x64]
+    add                         // [0x0, 0x0, add(0x64, and(not(0x1f), add(0x1f, len)))]
+    0x1c                        // [0x0, 0x0, add(0x64, and(not(0x1f), add(0x1f, len))), 0x1c]
+    0x0                         // [0x0, 0x0, add(0x64, and(not(0x1f), add(0x1f, len))), 0x1c, 0x0]
+    caller                      // [0x0, 0x0, add(0x64, and(not(0x1f), add(0x1f, len))), 0x1c, 0x0, caller()]
+    gas                         // [0x0, 0x0, add(0x64, and(not(0x1f), add(0x1f, len))), 0x1c, 0x0, caller(), gas()]
+    call                        // [ok]
+    BUBBLE_REVERT_UNLESS()      // []
     // returns:                    []
 }
 
