@@ -108,9 +108,9 @@ The suites built on it target the cases where a byte-for-byte rule is easiest to
 | [HuffReentrancy.t.sol](../../test/vault/HuffReentrancy.t.sol#L43) | re-entry from a token hook during a pull and during a push, and from a flash swap's callback |
 | [HuffLock.t.sol](../../test/vault/HuffLock.t.sol#L35) | each function twice in one transaction, so a lock left set shows up |
 | [HuffVault.t.sol](../../test/vault/HuffVault.t.sol), [HuffLiquidity.t.sol](../../test/vault/HuffLiquidity.t.sol#L22), [HuffSwap.t.sol](../../test/vault/HuffSwap.t.sol#L136), [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L22), [HuffDepositETH.t.sol](../../test/vault/HuffDepositETH.t.sol#L23) | ledger, liquidity, the eight swaps, `depositETH` and `WETH()`, including dirty addresses and fee-on-transfer tokens |
-| [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L75) | `flashSwapThenPay`: malformed `bytes data`, dirty padding, call value, static calls, a dirty `to`, the callback's calldata byte for byte, the state the callback sees, the callee's revert data, callers with no code and payment failures |
+| [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L93) | `flashSwapThenPay`: malformed `bytes data`, dirty padding, call value, static calls, a dirty `to`, the callback's calldata byte for byte, the state the callback sees, the callee's revert data, callers with no code and payment failures |
 
-Agreement alone can hide a gap: two vaults that fail the same way early never reach the code behind that failure. [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L19) therefore also asserts the outcome each call should have, and so does [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L72).
+Agreement alone can hide a gap: two vaults that fail the same way early never reach the code behind that failure. [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L19) therefore also asserts the outcome each call should have, and so does [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L90).
 
 ### 3. Stateful fuzz of both vaults: `VaultEquivalenceInvariant`
 
