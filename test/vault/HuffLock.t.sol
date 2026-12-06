@@ -5,11 +5,15 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {IVault} from "./IVault.sol";
 import {HuffSwapFixture} from "./HuffSwap.t.sol";
 import {WETH9} from "./mocks.sol";
+import {IHuffSwapFlashCallee} from "src/interfaces/IHuffSwapFlashCallee.sol";
+
+// The functions that hold or check the lock: the list HuffLockTest runs (HuffDispatchTest checks it).
+uint256 constant LOCKED_FUNCTIONS = 16;
 
 /// Makes all its calls to one vault inside a single external call, so they run in one transaction, like the calls of
 /// a wallet's atomic batch. calls[i] goes with values[i] wei; the first call that fails reverts the batch with its
-/// revert data.
-contract BatchCaller {
+/// revert data. It answers flashSwapThenPay's callback with nothing: its standing approval of the vault pays the pull.
+contract BatchCaller is IHuffSwapFlashCallee {
     function run(address vault, bytes[] calldata calls, uint256[] calldata values) external payable {
         for (uint256 i; i < calls.length; i++) {
             (bool ok, bytes memory ret) = vault.call{value: values[i]}(calls[i]);
@@ -20,6 +24,8 @@ contract BatchCaller {
             }
         }
     }
+
+    function huffSwapFlashCallback(uint256, bytes calldata) external {}
 }
 
 /// Every function that holds or checks the lock releases it. Each one runs twice in a row in one batch, on both
@@ -36,7 +42,7 @@ contract HuffLockTest is HuffSwapFixture {
         (ab[0], ab[1]) = (address(a), address(b));
         uint256 t = block.timestamp;
         uint256 max = type(uint256).max;
-        c = new bytes[](15);
+        c = new bytes[](LOCKED_FUNCTIONS);
         c[0] = abi.encodeCall(IVault.deposit, (address(a), 100e18));
         c[1] = abi.encodeCall(IVault.withdraw, (address(a), 1e18));
         c[2] = abi.encodeCall(IVault.depositETH, ());
@@ -48,10 +54,11 @@ contract HuffLockTest is HuffSwapFixture {
         c[8] = abi.encodeCall(IVault.swapExactOut, (ab, 1e18, max, carol, t));
         c[9] = abi.encodeCall(IVault.swapExactOutToInternal, (ab, 1e18, max, t));
         c[10] = abi.encodeCall(IVault.swapExactOutFromInternal, (ab, 1e18, max, carol, t));
-        c[11] = abi.encodeCall(IVault.addLiquidity, (lo, hi, 10e18, 10e18, 0, 0, t));
-        c[12] = abi.encodeCall(IVault.addLiquidityInternal, (lo, hi, 1e18, 1e18, 0, 0, t));
-        c[13] = abi.encodeCall(IVault.removeLiquidity, (lo, hi, 1e18, 0, 0, t));
-        c[14] = abi.encodeCall(IVault.removeLiquidityInternal, (lo, hi, 1e18, 0, 0, t));
+        c[11] = abi.encodeCall(IVault.flashSwapThenPay, (ab, 1e18, max, carol, "", t));
+        c[12] = abi.encodeCall(IVault.addLiquidity, (lo, hi, 10e18, 10e18, 0, 0, t));
+        c[13] = abi.encodeCall(IVault.addLiquidityInternal, (lo, hi, 1e18, 1e18, 0, 0, t));
+        c[14] = abi.encodeCall(IVault.removeLiquidity, (lo, hi, 1e18, 0, 0, t));
+        c[15] = abi.encodeCall(IVault.removeLiquidityInternal, (lo, hi, 1e18, 0, 0, t));
     }
 
     function _sortedAB() internal view returns (address, address) {

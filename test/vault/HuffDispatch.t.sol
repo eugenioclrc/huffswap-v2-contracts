@@ -4,15 +4,22 @@ pragma solidity 0.8.25;
 import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
+import {CALLVALUE_SELECTORS} from "./HuffCallvalue.t.sol";
+import {STATIC_FUNCTIONS} from "./HuffStatic.t.sol";
+import {REENTRANCY_FUNCTIONS} from "./HuffReentrancy.t.sol";
+import {LOCKED_FUNCTIONS} from "./HuffLock.t.sol";
 
 /// Dispatcher and calldata-decoding equivalence between the Solidity reference and the Huff port.
 contract HuffDispatchTest is VaultEquivalence {
+    uint256 constant FUNCTIONS = 30;
+    /// The reference's forge artifact, read for its ABI.
+    string constant ARTIFACT = "out/HuffSwapVault.sol/HuffSwapVault.json";
     address alice = makeAddr("alice");
     address a = makeAddr("a");
     address b = makeAddr("b");
 
     /// forge inspect src/vault/HuffSwapVault.sol:HuffSwapVault methodIdentifiers
-    function _signatures() internal pure returns (string[29] memory s) {
+    function _signatures() internal pure returns (string[FUNCTIONS] memory s) {
         s[0] = "MINIMUM_LIQUIDITY()";
         s[1] = "addLiquidity(address,address,uint256,uint256,uint256,uint256,uint256)";
         s[2] = "addLiquidityInternal(address,address,uint256,uint256,uint256,uint256,uint256)";
@@ -42,6 +49,7 @@ contract HuffDispatchTest is VaultEquivalence {
         s[26] = "withdraw(address,uint256)";
         s[27] = "depositETH()";
         s[28] = "WETH()";
+        s[29] = "flashSwapThenPay(address[],uint256,uint256,address,bytes,uint256)";
     }
 
     function setUp() public {
@@ -50,7 +58,7 @@ contract HuffDispatchTest is VaultEquivalence {
 
     /// Zero arguments reach the body of every function and give what the reference gives.
     function test_everySelectorReachesItsBody() public {
-        string[29] memory s = _signatures();
+        string[FUNCTIONS] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             bytes4 sel = bytes4(keccak256(bytes(s[i])));
             _same(alice, bytes.concat(sel, new bytes(0xa0)));
@@ -59,9 +67,9 @@ contract HuffDispatchTest is VaultEquivalence {
         }
     }
 
-    /// A selector outside the 29 reverts with empty data on both, wherever it lands in the hash table.
+    /// A selector outside the 30 reverts with empty data on both, wherever it lands in the hash table.
     function testFuzz_unknownSelectorRevertsEmpty(bytes4 sel, bytes memory args) public {
-        string[29] memory s = _signatures();
+        string[FUNCTIONS] memory s = _signatures();
         for (uint256 i; i < s.length; i++) {
             vm.assume(sel != bytes4(keccak256(bytes(s[i]))));
         }
@@ -70,6 +78,50 @@ contract HuffDispatchTest is VaultEquivalence {
         (bool ok, bytes memory data) = address(huff).call(bytes.concat(sel, args));
         assertFalse(ok);
         assertEq(data.length, 0);
+    }
+
+    /// The function lists of these suites, counted from the reference's ABI: every function, the ones that are not
+    /// view or pure, and of those the ones that hold the lock (all but the four ledger-only ones). A function added to
+    /// the reference and missing from a list fails here.
+    function test_listsMatchTheAbi() public view {
+        (uint256 all, uint256 mutating, uint256 ledgerOnly) = _countAbi();
+        assertEq(ledgerOnly, 4, "ledger-only functions in the ABI");
+        // this suite's lists are filled by index: an entry left out is empty, not short
+        string[FUNCTIONS] memory s = _signatures();
+        bytes[] memory calls = _valid();
+        for (uint256 i; i < FUNCTIONS; i++) {
+            assertGt(bytes(s[i]).length, 0, "HuffDispatchTest: _signatures() entry missing");
+            assertGt(calls[i].length, 0, "HuffDispatchTest: _valid() entry missing");
+        }
+        assertEq(FUNCTIONS, all, "HuffDispatchTest: every function");
+        assertEq(CALLVALUE_SELECTORS, all, "HuffCallvalueTest: every function");
+        assertEq(STATIC_FUNCTIONS, mutating, "HuffStaticTest: the non-view functions");
+        assertEq(REENTRANCY_FUNCTIONS, mutating, "HuffReentrancyTest: the non-view functions");
+        assertEq(LOCKED_FUNCTIONS, mutating - ledgerOnly, "HuffLockTest: the lock-holding functions");
+    }
+
+    function _countAbi() internal view returns (uint256 all, uint256 mutating, uint256 ledgerOnly) {
+        string memory json = vm.readFile(ARTIFACT);
+        for (uint256 i; vm.keyExistsJson(json, _abiKey(i, "")); i++) {
+            if (!_eq(vm.parseJsonString(json, _abiKey(i, ".type")), "function")) continue;
+            all++;
+            string memory mutability = vm.parseJsonString(json, _abiKey(i, ".stateMutability"));
+            if (_eq(mutability, "view") || _eq(mutability, "pure")) continue;
+            mutating++;
+            if (_isLedgerOnly(vm.parseJsonString(json, _abiKey(i, ".name")))) ledgerOnly++;
+        }
+    }
+
+    function _isLedgerOnly(string memory name) internal pure returns (bool) {
+        return _eq(name, "transfer") || _eq(name, "transferFrom") || _eq(name, "approve") || _eq(name, "setOperator");
+    }
+
+    function _abiKey(uint256 i, string memory field) internal pure returns (string memory) {
+        return string.concat(".abi[", vm.toString(i), "]", field);
+    }
+
+    function _eq(string memory x, string memory y) internal pure returns (bool) {
+        return keccak256(bytes(x)) == keccak256(bytes(y));
     }
 
     function test_selectorWithTrailingGarbageStillRoutes() public {
@@ -88,7 +140,7 @@ contract HuffDispatchTest is VaultEquivalence {
         address[] memory path = new address[](2);
         path[0] = a;
         path[1] = b;
-        c = new bytes[](29);
+        c = new bytes[](FUNCTIONS);
         c[0] = abi.encodeCall(IVault.deposit, (a, 1));
         c[1] = abi.encodeCall(IVault.withdraw, (a, 1));
         c[2] = abi.encodeCall(IVault.transfer, (b, 1, 1));
@@ -115,10 +167,12 @@ contract HuffDispatchTest is VaultEquivalence {
         c[23] = abi.encodeCall(IVault.swapExactOutInternal, (path, 1, type(uint256).max, block.timestamp));
         c[24] = abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, type(uint256).max, block.timestamp));
         c[25] = abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, type(uint256).max, b, block.timestamp));
+        // empty data: its length word is the last word, so dropping a byte cuts it, not padding
+        c[26] = abi.encodeCall(IVault.flashSwapThenPay, (path, 1, type(uint256).max, b, "", block.timestamp));
         // the last three have no arguments: test_oneByteShortRevertsEmptyOnEveryFunction skips them
-        c[26] = abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
-        c[27] = abi.encodeCall(IVault.depositETH, ());
-        c[28] = abi.encodeCall(IVault.WETH, ());
+        c[27] = abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
+        c[28] = abi.encodeCall(IVault.depositETH, ());
+        c[29] = abi.encodeCall(IVault.WETH, ());
     }
 
     function _dropLastByte(bytes memory d) internal pure returns (bytes memory out) {

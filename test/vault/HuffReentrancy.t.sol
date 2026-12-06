@@ -6,28 +6,54 @@ import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
-import {PushReentrantToken, ReentrantToken, ReentrantWETH, WETH9} from "./mocks.sol";
+import {FlashCallee, PushReentrantToken, ReentrantToken, ReentrantWETH, WETH9} from "./mocks.sol";
+import {IHuffSwapFlashCallee} from "src/interfaces/IHuffSwapFlashCallee.sol";
 
-/// Every mutating function (depositETH included) except the four ledger-only ones, called from a token hook while the vault is
+// The reference's non-view functions: the list HuffReentrancyTest walks (HuffDispatchTest checks it).
+uint256 constant REENTRANCY_FUNCTIONS = 20;
+
+/// Calls an arbitrary target from huffSwapFlashCallback and records the outcome of that call, as ReentrantToken does
+/// from transferFrom; then approves amountIn of tokenIn to the vault (msg.sender), so the flash swap completes
+/// whatever the call did.
+contract ReentrantFlashCallee is IHuffSwapFlashCallee {
+    address public target;
+    bytes public data;
+    address public tokenIn;
+    bool public reentered;
+    bool public reentrySucceeded;
+    bytes public reentryError;
+
+    function arm(address target_, bytes calldata data_, address tokenIn_) external {
+        (target, data, tokenIn) = (target_, data_, tokenIn_);
+    }
+
+    function huffSwapFlashCallback(uint256 amountIn, bytes calldata) external {
+        reentered = true;
+        (reentrySucceeded, reentryError) = target.call(data);
+        MockERC20(tokenIn).approve(msg.sender, amountIn);
+    }
+}
+
+/// Every mutating function (depositETH included) except the four ledger-only ones, called from a hook while the vault is
 /// mid-call, reverts with Reentrancy() on the Huff port exactly as on the reference. transfer, transferFrom,
 /// approve and setOperator have no guard: from the hook they run as usual, with the same outcome on both. The hook
-/// runs during a pull (ReentrantToken.transferFrom) or during a push (PushReentrantToken.transfer), reached by
-/// the outer call of each Via. A swap the ABI decoder rejects reverts with empty data even then: the decoder runs
-/// before the lock.
+/// runs during a pull (ReentrantToken.transferFrom), during a push (PushReentrantToken.transfer) or in a flash
+/// swap's callback (ReentrantFlashCallee), reached by the outer call of each Via. A swap the ABI decoder rejects
+/// reverts with empty data even then: the decoder runs before the lock.
 contract HuffReentrancyTest is VaultEquivalence {
-    uint256 constant FUNCTIONS = 19;
+    uint256 constant FUNCTIONS = REENTRANCY_FUNCTIONS;
     /// Functions 0..3 (transfer, transferFrom, approve, setOperator) are not guarded.
     uint256 constant LEDGER_ONLY = 4;
-    /// Functions 10..17 are the eight swaps.
+    /// Functions 10..18 are the nine swaps.
     uint256 constant FIRST_SWAP = 10;
-    uint256 constant AFTER_LAST_SWAP = 18;
+    uint256 constant AFTER_LAST_SWAP = 19;
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
     address other = makeAddr("other");
 
     /// The outer call and the call its hook runs in: deposit's pull, withdraw's push, the late pull of
     /// swapExactOut and swapExactOutToInternal, the push of swapExactOut and swapExactOutFromInternal, the
-    /// deposit() call of depositETH to WETH.
+    /// deposit() call of depositETH to WETH, and flashSwapThenPay's callback, push and late pull.
     enum Via {
         DepositPull,
         WithdrawPush,
@@ -35,7 +61,10 @@ contract HuffReentrancyTest is VaultEquivalence {
         ExactOutToInternalPull,
         ExactOutPush,
         ExactOutFromInternalPush,
-        DepositETHWrap
+        DepositETHWrap,
+        FlashCallback,
+        FlashPush,
+        FlashPull
     }
 
     function setUp() public {
@@ -43,7 +72,7 @@ contract HuffReentrancyTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[19] memory n = [
+        string[FUNCTIONS] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -62,6 +91,7 @@ contract HuffReentrancyTest is VaultEquivalence {
             "swapExactOutInternal",
             "swapExactOutToInternal",
             "swapExactOutFromInternal",
+            "flashSwapThenPay",
             "depositETH"
         ];
         return n[i];
@@ -92,15 +122,16 @@ contract HuffReentrancyTest is VaultEquivalence {
         if (i == 15) return abi.encodeCall(IVault.swapExactOutInternal, (path, 1, max, block.timestamp));
         if (i == 16) return abi.encodeCall(IVault.swapExactOutToInternal, (path, 1, max, block.timestamp));
         if (i == 17) return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1, max, other, block.timestamp));
+        if (i == 18) return abi.encodeCall(IVault.flashSwapThenPay, (path, 1, max, other, "", block.timestamp));
         return abi.encodeCall(IVault.depositETH, ());
     }
 
-    /// Swap i (FIRST_SWAP and up) as _inner builds it, with one defect only the ABI decoder sees: in the 5-argument
-    /// swaps (swapExactIn, swapFromInternal, swapExactOut, swapExactOutFromInternal) `to` gets bit 160, and the
-    /// 4-argument ones keep only the selector and the path offset, short of their 4-word head.
+    /// Swap i (FIRST_SWAP and up) as _inner builds it, with one defect only the ABI decoder sees: in the swaps that
+    /// take `to` (swapExactIn, swapFromInternal, swapExactOut, swapExactOutFromInternal, flashSwapThenPay) `to` gets
+    /// bit 160, and the 4-argument ones keep only the selector and the path offset, short of their 4-word head.
     function _undecodable(uint256 i, address t) internal view returns (bytes memory data) {
         data = _inner(i, t);
-        if (i == 11 || i == 13 || i == 14 || i == 17) {
+        if (i == 11 || i == 13 || i == 14 || i == 17 || i == 18) {
             data[0x6f] = 0x01; // `to` is head word 3, calldata 0x64..0x83: its byte 11 holds bits 160..167
         } else {
             data = bytes.concat(bytes4(data), bytes32(uint256(0x80)));
@@ -168,14 +199,7 @@ contract HuffReentrancyTest is VaultEquivalence {
         returns (bool reentered, bool ok, bytes memory err)
     {
         bool onPull = via == Via.ExactOutPull || via == Via.ExactOutToInternalPull;
-        MockERC20 hooked =
-            onPull ? MockERC20(address(new ReentrantToken())) : MockERC20(address(new PushReentrantToken()));
-        hooked.initialize("H", "H", 18);
-        MockERC20 plain = new MockERC20();
-        plain.initialize("T", "T", 18);
-        _seedPool(v, hooked, plain);
-        if (onPull) ReentrantToken(address(hooked)).arm(address(v), _inner(i, address(hooked)));
-        else PushReentrantToken(address(hooked)).arm(address(v), _inner(i, address(hooked)));
+        (MockERC20 hooked, MockERC20 plain) = _hookedPool(v, i, onPull);
         address[] memory path = new address[](2);
         (path[0], path[1]) = onPull ? (address(hooked), address(plain)) : (address(plain), address(hooked));
         uint256 max = type(uint256).max;
@@ -189,12 +213,69 @@ contract HuffReentrancyTest is VaultEquivalence {
             amountIn = v.swapExactOut(path, 1e18, max, alice, block.timestamp);
         }
         assertGt(amountIn, 1e18, "outer call completed");
+        return _hookOutcome(hooked, onPull);
+    }
+
+    /// A fresh pool in v of a hooked token and a plain one, the hook armed with call i once the pool is seeded: a
+    /// ReentrantToken (hook on a pull) if onPull, else a PushReentrantToken (hook on a push).
+    function _hookedPool(HuffSwapVault v, uint256 i, bool onPull) internal returns (MockERC20 hooked, MockERC20 plain) {
+        hooked = onPull ? MockERC20(address(new ReentrantToken())) : MockERC20(address(new PushReentrantToken()));
+        hooked.initialize("H", "H", 18);
+        plain = new MockERC20();
+        plain.initialize("T", "T", 18);
+        _seedPool(v, hooked, plain);
+        if (onPull) ReentrantToken(address(hooked)).arm(address(v), _inner(i, address(hooked)));
+        else PushReentrantToken(address(hooked)).arm(address(v), _inner(i, address(hooked)));
+    }
+
+    /// What the hook of _hookedPool's token saw.
+    function _hookOutcome(MockERC20 hooked, bool onPull) internal view returns (bool, bool, bytes memory) {
         if (onPull) {
             ReentrantToken r = ReentrantToken(address(hooked));
             return (r.reentered(), r.reentrySucceeded(), r.reentryError());
         }
         PushReentrantToken p = PushReentrantToken(address(hooked));
         return (p.reentered(), p.reentrySucceeded(), p.reentryError());
+    }
+
+    /// A flash swap of 1e18 against v from a FlashCallee paying by approval, whose token hook runs call i: path[0] a
+    /// ReentrantToken (hook on the late pull, after the callback), or the output a PushReentrantToken (hook on the
+    /// push, before the callback).
+    function _viaFlashToken(HuffSwapVault v, uint256 i, Via via)
+        internal
+        returns (bool reentered, bool ok, bytes memory err)
+    {
+        bool onPull = via == Via.FlashPull;
+        (MockERC20 hooked, MockERC20 plain) = _hookedPool(v, i, onPull);
+        address[] memory path = new address[](2);
+        (path[0], path[1]) = onPull ? (address(hooked), address(plain)) : (address(plain), address(hooked));
+        FlashCallee k = new FlashCallee(address(v));
+        k.arm(FlashCallee.Mode.Approve, "");
+        deal(path[0], address(k), 10e18);
+        assertGt(k.run(path, 1e18, type(uint256).max, alice, ""), 1e18, "outer call completed");
+        return _hookOutcome(hooked, onPull);
+    }
+
+    /// A flash swap of 1e18 against v, in a fresh pool of plain tokens, from a ReentrantFlashCallee whose callback
+    /// runs call i.
+    function _viaFlashCallback(HuffSwapVault v, uint256 i)
+        internal
+        returns (bool reentered, bool ok, bytes memory err)
+    {
+        MockERC20 x = new MockERC20();
+        x.initialize("X", "X", 18);
+        MockERC20 y = new MockERC20();
+        y.initialize("Y", "Y", 18);
+        _seedPool(v, x, y);
+        ReentrantFlashCallee k = new ReentrantFlashCallee();
+        k.arm(address(v), _inner(i, address(x)), address(x));
+        deal(address(x), address(k), 10e18);
+        address[] memory path = new address[](2);
+        (path[0], path[1]) = (address(x), address(y));
+        vm.prank(address(k));
+        uint256 amountIn = v.flashSwapThenPay(path, 1e18, type(uint256).max, alice, "", block.timestamp);
+        assertGt(amountIn, 1e18, "outer call completed");
+        return (k.reentered(), k.reentrySucceeded(), k.reentryError());
     }
 
     /// depositETH against v with the WETH at WETH9 replaced by one whose deposit() runs call i.
@@ -214,18 +295,23 @@ contract HuffReentrancyTest is VaultEquivalence {
         if (via == Via.DepositPull) return _viaPull(v, i, false);
         if (via == Via.DepositETHWrap) return _viaDepositETH(v, i);
         if (via == Via.WithdrawPush) return _viaPush(v, i);
+        if (via == Via.FlashCallback) return _viaFlashCallback(v, i);
+        if (via == Via.FlashPush || via == Via.FlashPull) return _viaFlashToken(v, i, via);
         return _viaExactOut(v, i, via);
     }
 
     function _viaName(Via via) internal pure returns (string memory) {
-        string[7] memory n = [
+        string[10] memory n = [
             "deposit's pull",
             "withdraw's push",
             "swapExactOut's pull",
             "swapExactOutToInternal's pull",
             "swapExactOut's push",
             "swapExactOutFromInternal's push",
-            "depositETH's WETH call"
+            "depositETH's WETH call",
+            "flashSwapThenPay's callback",
+            "flashSwapThenPay's push",
+            "flashSwapThenPay's pull"
         ];
         return n[uint256(via)];
     }
@@ -294,6 +380,21 @@ contract HuffReentrancyTest is VaultEquivalence {
     function test_guardedFunctionsBlockedDuringTheWETHCall() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             _check(Via.DepositETHWrap, i);
+        }
+    }
+
+    /// flashSwapThenPay as the outer call: its caller runs the call from the callback, with the lock held.
+    function test_guardedFunctionsBlockedDuringFlashCallback() public {
+        for (uint256 i; i < FUNCTIONS; i++) {
+            _check(Via.FlashCallback, i);
+        }
+    }
+
+    /// flashSwapThenPay as the outer call: the hook runs in its push of the output and in its late pull.
+    function test_guardedFunctionsBlockedDuringFlashPushAndPull() public {
+        for (uint256 i; i < FUNCTIONS; i++) {
+            _check(Via.FlashPush, i);
+            _check(Via.FlashPull, i);
         }
     }
 

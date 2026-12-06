@@ -6,6 +6,7 @@ import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {VaultLedger} from "src/vault/VaultLedger.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
+import {FlashCallee} from "./mocks.sol";
 
 /// transferFrom that makes a STATICCALL into the vault from inside the vault's pull, so the vault is locked
 /// and the call is made in a static frame at once.
@@ -30,17 +31,22 @@ contract StaticReentrantToken is MockERC20 {
     }
 }
 
+// The reference's non-view functions: the list HuffStaticTest walks (HuffDispatchTest checks it).
+uint256 constant STATIC_FUNCTIONS = 20;
+
 /// The reference's nonReentrant always writes the transient lock (TSTORE) right after reading it, and TSTORE in
 /// a STATICCALL frame is an exceptional halt: empty returndata, all forwarded gas consumed. The Huff port has to
 /// halt at the same point for every mutating function, including the ones that make no external call.
 contract HuffStaticTest is VaultEquivalence {
-    uint256 constant FUNCTIONS = 19;
+    uint256 constant FUNCTIONS = STATIC_FUNCTIONS;
     uint256 constant FIRST_EXACT_OUT = 14;
-    uint256 constant AFTER_LAST_EXACT_OUT = 18;
-    /// Functions 6..17 take a deadline, checked before the lock (the ensure modifier): with bad args (deadline 0)
+    uint256 constant AFTER_LAST_EXACT_OUT = 19;
+    /// Functions 6..18 take a deadline, checked before the lock (the ensure modifier): with bad args (deadline 0)
     /// they revert Expired() before reaching the TSTORE.
     uint256 constant FIRST_DEADLINE = 6;
-    uint256 constant AFTER_LAST_DEADLINE = 18;
+    uint256 constant AFTER_LAST_DEADLINE = 19;
+    /// flashSwapThenPay calls its caller back: sent from `flasher`, which pays.
+    uint256 constant FLASH = 18;
     /// Functions 0..3 (transfer, transferFrom, approve, setOperator) have no lock, so no TSTORE: in a static
     /// frame they halt at their SSTORE or LOG, and a check that fails before it reverts with its custom error.
     uint256 constant LEDGER_ONLY = 4;
@@ -51,6 +57,7 @@ contract HuffStaticTest is VaultEquivalence {
     MockERC20 t1;
     address lo;
     address hi;
+    FlashCallee flasher;
 
     function setUp() public {
         _setUpVaults();
@@ -69,10 +76,15 @@ contract HuffStaticTest is VaultEquivalence {
             v.deposit(hi, 500e18);
             v.addLiquidityInternal(lo, hi, 100e18, 100e18, 0, 0, block.timestamp);
         }
+        // pays by approval in the callback of either vault; its own vault is used by run() alone, not called here
+        flasher = new FlashCallee(address(sol));
+        flasher.arm(FlashCallee.Mode.Approve, "");
+        flasher.setTokens(lo, hi, other);
+        deal(lo, address(flasher), 10e18);
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[19] memory n = [
+        string[FUNCTIONS] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -91,12 +103,13 @@ contract HuffStaticTest is VaultEquivalence {
             "swapExactOutInternal",
             "swapExactOutToInternal",
             "swapExactOutFromInternal",
+            "flashSwapThenPay",
             "depositETH"
         ];
         return n[i];
     }
 
-    /// Calldata for mutating function i from this contract: `good` would succeed outside a static frame (depositETH: no
+    /// Calldata for mutating function i from _caller(i): `good` would succeed outside a static frame (depositETH: no
     /// value, so InsufficientInputAmount()), the other one reverts with a custom error (or, for approve and
     /// setOperator, with the decoder's empty revert).
     function _calldata(uint256 i, bool good) internal view returns (bytes memory) {
@@ -131,19 +144,25 @@ contract HuffStaticTest is VaultEquivalence {
         if (i == 15) return abi.encodeCall(IVault.swapExactOutInternal, (path, 1e18, max, ts));
         if (i == 16) return abi.encodeCall(IVault.swapExactOutToInternal, (path, 1e18, max, ts));
         if (i == 17) return abi.encodeCall(IVault.swapExactOutFromInternal, (path, 1e18, max, other, ts));
+        if (i == FLASH) return abi.encodeCall(IVault.flashSwapThenPay, (path, 1e18, max, other, "", ts));
         // a static call cannot carry value: the lock's TSTORE halts first, as for every guarded function
         return abi.encodeCall(IVault.depositETH, ());
     }
 
-    function _static(HuffSwapVault v, bytes memory data) internal view returns (bool ok, bytes memory ret) {
+    function _caller(uint256 i) internal view returns (address) {
+        return i == FLASH ? address(flasher) : address(this);
+    }
+
+    function _static(HuffSwapVault v, address from, bytes memory data) internal returns (bool ok, bytes memory ret) {
+        vm.prank(from);
         return address(v).staticcall{gas: STATIC_GAS}(data);
     }
 
     /// The calls below run with the lock clear, in a static frame.
-    function _checkStatic(uint256 i, bool good) internal view {
+    function _checkStatic(uint256 i, bool good) internal {
         bytes memory data = _calldata(i, good);
-        (bool okS, bytes memory retS) = _static(sol, data);
-        (bool okH, bytes memory retH) = _static(huff, data);
+        (bool okS, bytes memory retS) = _static(sol, _caller(i), data);
+        (bool okH, bytes memory retH) = _static(huff, _caller(i), data);
         string memory tag = string.concat(_name(i), good ? " (good args)" : " (bad args)");
         assertEq(okH, okS, string.concat(tag, ": success differs"));
         assertEq(retH, retS, string.concat(tag, ": returndata differs"));
@@ -158,13 +177,13 @@ contract HuffStaticTest is VaultEquivalence {
         assertEq(retS.length, 0, string.concat(tag, ": reference returned data"));
     }
 
-    function test_staticcallHaltsLikeTheReference_goodArgs() public view {
+    function test_staticcallHaltsLikeTheReference_goodArgs() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             _checkStatic(i, true);
         }
     }
 
-    function test_staticcallHaltsLikeTheReference_badArgs() public view {
+    function test_staticcallHaltsLikeTheReference_badArgs() public {
         for (uint256 i; i < FUNCTIONS; i++) {
             _checkStatic(i, false);
         }
@@ -173,10 +192,10 @@ contract HuffStaticTest is VaultEquivalence {
     /// The same calls outside a static frame still work: the lock write must not break the normal path.
     function test_sameCallsOutsideStaticFrameStillMatch() public {
         for (uint256 i; i < FUNCTIONS; i++) {
-            bytes memory ret = _same(address(this), _calldata(i, true));
+            bytes memory ret = _same(_caller(i), _calldata(i, true));
             // the exact-output swaps' good calls succeed here, so their halt above is not an earlier failure
             if (i >= FIRST_EXACT_OUT && i < AFTER_LAST_EXACT_OUT) assertEq(ret.length, 32, string.concat(_name(i), ": good args did not succeed"));
-            _same(address(this), _calldata(i, false));
+            _same(_caller(i), _calldata(i, false));
         }
     }
 
@@ -233,7 +252,7 @@ contract HuffStaticTest is VaultEquivalence {
         one[0] = lo;
         uint256 ts = block.timestamp;
         uint256 max = type(uint256).max;
-        bytes[] memory c = new bytes[](12);
+        bytes[] memory c = new bytes[](13);
         c[0] = abi.encodeCall(IVault.addLiquidity, (hi, lo, 1e18, 1e18, 0, 0, ts));
         c[1] = abi.encodeCall(IVault.addLiquidityInternal, (hi, lo, 1e18, 1e18, 0, 0, ts));
         c[2] = abi.encodeCall(IVault.removeLiquidity, (hi, lo, 1e18, 0, 0, ts));
@@ -246,10 +265,11 @@ contract HuffStaticTest is VaultEquivalence {
         c[9] = abi.encodeCall(IVault.swapExactOutInternal, (one, 1e18, max, ts));
         c[10] = abi.encodeCall(IVault.swapExactOutToInternal, (one, 1e18, max, ts));
         c[11] = abi.encodeCall(IVault.swapExactOutFromInternal, (one, 1e18, max, other, ts));
+        c[12] = abi.encodeCall(IVault.flashSwapThenPay, (one, 1e18, max, other, "", ts));
         for (uint256 i; i < c.length; i++) {
             string memory tag = _name(i + FIRST_DEADLINE);
-            (bool okS, bytes memory retS) = _static(sol, c[i]);
-            (bool okH, bytes memory retH) = _static(huff, c[i]);
+            (bool okS, bytes memory retS) = _static(sol, address(this), c[i]);
+            (bool okH, bytes memory retH) = _static(huff, address(this), c[i]);
             assertFalse(okS || okH, string.concat(tag, ": did not halt"));
             assertEq(retS.length + retH.length, 0, string.concat(tag, ": returned data in a static frame"));
             bytes4 want = i < 4 ? HuffSwapVault.UnsortedTokens.selector : HuffSwapVault.InvalidPath.selector;

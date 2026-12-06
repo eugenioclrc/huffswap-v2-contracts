@@ -7,15 +7,18 @@ import {WETH9} from "./mocks.sol";
 import {IVault} from "./IVault.sol";
 import {VaultEquivalence} from "./HuffVault.t.sol";
 
-/// Of the reference's 29 functions only depositETH is payable: the reference reverts with empty data when ETH is
-/// attached to any of the other 28 selectors (or to empty calldata). The Huff dispatcher folds `callvalue` into
+// Every function of the reference: the selectors HuffCallvalueTest sends value with (HuffDispatchTest checks it).
+uint256 constant CALLVALUE_SELECTORS = 30;
+
+/// Of the reference's 30 functions only depositETH is payable: the reference reverts with empty data when ETH is
+/// attached to any of the other 29 selectors (or to empty calldata). The Huff dispatcher folds `callvalue` into
 /// the selector check of each jump table target but depositETH's (and of swapInternal, which is checked before
-/// the table), so a target that dropped it would accept ETH silently. This sends value with all 28 selectors,
+/// the table), so a target that dropped it would accept ETH silently. This sends value with all 29 selectors,
 /// once with zero-padded arguments and once with a realistic set, and checks that depositETH takes it.
 contract HuffCallvalueTest is VaultEquivalence {
-    uint256 constant SELECTORS = 29;
+    uint256 constant SELECTORS = CALLVALUE_SELECTORS;
     /// the last selector, depositETH, is the only one that takes value
-    uint256 constant DEPOSIT_ETH = 28;
+    uint256 constant DEPOSIT_ETH = 29;
     uint256 constant LARGE_VALUE = 1e30;
     address alice = makeAddr("alice");
     address other = makeAddr("other");
@@ -32,7 +35,7 @@ contract HuffCallvalueTest is VaultEquivalence {
     }
 
     function _name(uint256 i) internal pure returns (string memory) {
-        string[29] memory n = [
+        string[SELECTORS] memory n = [
             "transfer",
             "transferFrom",
             "approve",
@@ -61,6 +64,7 @@ contract HuffCallvalueTest is VaultEquivalence {
             "supportsInterface",
             "MINIMUM_LIQUIDITY",
             "WETH",
+            "flashSwapThenPay",
             "depositETH"
         ];
         return n[i];
@@ -95,6 +99,7 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 25) return IVault.supportsInterface.selector;
         if (i == 26) return IVault.MINIMUM_LIQUIDITY.selector;
         if (i == 27) return IVault.WETH.selector;
+        if (i == 28) return IVault.flashSwapThenPay.selector;
         return IVault.depositETH.selector;
     }
 
@@ -133,6 +138,7 @@ contract HuffCallvalueTest is VaultEquivalence {
         if (i == 25) return abi.encodeCall(IVault.supportsInterface, (bytes4(0x0f632fb3)));
         if (i == 26) return abi.encodeCall(IVault.MINIMUM_LIQUIDITY, ());
         if (i == 27) return abi.encodeCall(IVault.WETH, ());
+        if (i == 28) return abi.encodeCall(IVault.flashSwapThenPay, (path, 1, max, other, "", block.timestamp));
         return abi.encodeCall(IVault.depositETH, ());
     }
 
