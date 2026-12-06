@@ -285,6 +285,63 @@ contract VaultBot {
     }
 }
 
+/// Zero-fee lender stub for the baseline row: sends the bot `amount` of `token`, calls it back, pulls the same amount.
+contract FlashLender {
+    function lend(address token, uint256 amount, bytes calldata data) external {
+        IERC20(token).transfer(msg.sender, amount);
+        FlashBot(msg.sender).lendCallback(amount, data);
+        IERC20(token).transferFrom(msg.sender, address(this), amount);
+    }
+}
+
+/// Trader for the flash rows (the callback target of flashSwapThenPay and of FlashLender), apart from VaultBot so
+/// that its rows do not move. Every path starts at `tokenIn`.
+contract FlashBot {
+    HuffSwapVault immutable vault;
+    FlashLender immutable lender;
+    address immutable tokenIn;
+
+    constructor(HuffSwapVault _vault, FlashLender _lender, address _tokenIn) {
+        (vault, lender, tokenIn) = (_vault, _lender, _tokenIn);
+    }
+
+    function approve(address token, address spender) external {
+        IERC20(token).approve(spender, type(uint256).max);
+    }
+
+    /// flashSwapThenPay with an empty `data`: the output comes to the bot, the callback approves the input, the vault
+    /// pulls it.
+    function flash(address[] calldata path, uint256 amountOut) external returns (uint256 gasUsed, uint256 amountIn) {
+        uint256 g = gasleft();
+        amountIn = vault.flashSwapThenPay(path, amountOut, type(uint256).max, address(this), "", block.timestamp);
+        gasUsed = g - gasleft();
+    }
+
+    function huffSwapFlashCallback(uint256 amountIn, bytes calldata) external {
+        IERC20(tokenIn).approve(msg.sender, amountIn);
+    }
+
+    /// Baseline: borrow the input for nothing, swapExactOut from the wallet, repay. The route travels in the loan's
+    /// `data`, as a lender's callback gets it.
+    function loanThenSwap(address[] calldata path, uint256 amountOut, uint256 amountIn)
+        external
+        returns (uint256 gasUsed, uint256 spent)
+    {
+        uint256 g = gasleft();
+        lender.lend(tokenIn, amountIn, abi.encode(path, amountOut));
+        gasUsed = g - gasleft();
+        spent = amountIn;
+    }
+
+    function lendCallback(uint256 amount, bytes calldata data) external {
+        (address[] memory path, uint256 amountOut) = abi.decode(data, (address[], uint256));
+        require(
+            vault.swapExactOut(path, amountOut, type(uint256).max, address(this), block.timestamp) == amount,
+            "loan size"
+        );
+    }
+}
+
 contract VaultGasTest is Test {
     uint256 constant LIQ = 1000 ether;
     uint256 constant AMOUNT_IN = 1 ether;
@@ -295,6 +352,8 @@ contract VaultGasTest is Test {
 
     HuffSwapVault vault;
     VaultBot bot;
+    FlashBot flashBot; // no standing approval to the vault: its callback approves
+    FlashBot loanBot; // standing approvals to the vault and the lender, like the bot
     address A;
     address B;
     address C; // A < B < C
@@ -378,6 +437,18 @@ contract VaultGasTest is Test {
         address[] memory oneHop = _path(A, B);
         outsUni1 = _v2Outs(oneHop, _slice(uniPairs, 1), AMOUNT_IN);
         outsUni2 = _v2Outs(path, uniPairs, AMOUNT_IN);
+
+        // test_gasFlashSwap: two traders with wallet funds, and a lender holding the input token
+        FlashLender lender = new FlashLender();
+        flashBot = new FlashBot(vault, lender, A);
+        loanBot = new FlashBot(vault, lender, A);
+        deal(A, address(lender), LIQ);
+        for (uint256 i; i < 3; ++i) {
+            deal(t[i], address(flashBot), BOT_FUNDS);
+            deal(t[i], address(loanBot), BOT_FUNDS);
+            loanBot.approve(t[i], address(vault));
+        }
+        loanBot.approve(A, address(lender));
     }
 
     /// The Uniswap V2 artifacts are the official build: test/artifacts/UniswapV2Pair.json (the pair
@@ -545,6 +616,30 @@ contract VaultGasTest is Test {
         _exactOutRows("2 hops | ", twoHops, outsUni2[1][1]);
     }
 
+    /// flashSwapThenPay against the same trade done as a zero-fee loan of the input followed by swapExactOut, for the
+    /// amountOut that AMOUNT_IN buys on exact input (forge test --mt test_gasFlashSwap -vv). The flash row is the call
+    /// on the vault, callback included (it approves the vault for amountIn, zero to non-zero). The loan row is the
+    /// call on the lender: transfer of the input to the bot, the callback that runs swapExactOut from the bot's
+    /// wallet (its approvals to the vault are standing) and the repayment pulled back. Both must charge what
+    /// Router02 does.
+    function test_gasFlashSwap() public {
+        vm.warp(block.timestamp + 12);
+        _flashRows("1 hop  | ", _path(A, B), outsUni1[0][1]);
+        _flashRows("2 hops | ", _path(A, B, C), outsUni2[1][1]);
+    }
+
+    function _flashRows(string memory label, address[] memory path, uint256 amountOut) internal {
+        (, uint256 uniIn,) = _measureOn(address(bot), abi.encodeCall(bot.routerSwapExactOut, (path, amountOut)));
+        (uint256 gasUsed, uint256 amountIn, int64 refund) =
+            _measureOn(address(flashBot), abi.encodeCall(flashBot.flash, (path, amountOut)));
+        assertEq(amountIn, uniIn, "flash must price like UniswapV2");
+        _logRow(string.concat(label, "vault flashSwapThenPay"), gasUsed, refund);
+        (gasUsed, amountIn, refund) =
+            _measureOn(address(loanBot), abi.encodeCall(loanBot.loanThenSwap, (path, amountOut, uniIn)));
+        assertEq(amountIn, uniIn, "loan then swapExactOut must price like UniswapV2");
+        _logRow(string.concat(label, "zero-fee loan + vault swapExactOut"), gasUsed, refund);
+    }
+
     function _exactOutRows(string memory label, address[] memory path, uint256 amountOut) internal {
         (uint256 gasUsed, uint256 uniIn, int64 refund) =
             _measure(abi.encodeCall(bot.routerSwapExactOut, (path, amountOut)));
@@ -656,8 +751,16 @@ contract VaultGasTest is Test {
     /// One bot call from the current state, rolled back afterwards: its gas, the amount out (swaps) and the gas
     /// its transaction gets refunded.
     function _measure(bytes memory botCall) internal returns (uint256 gasUsed, uint256 amountOut, int64 refund) {
+        return _measureOn(address(bot), botCall);
+    }
+
+    /// _measure for a call on another trader contract (the flash bots).
+    function _measureOn(address trader, bytes memory botCall)
+        internal
+        returns (uint256 gasUsed, uint256 amountOut, int64 refund)
+    {
         uint256 snap = VmState(address(vm)).snapshotState();
-        (bool ok, bytes memory ret) = address(bot).call(botCall);
+        (bool ok, bytes memory ret) = trader.call(botCall);
         refund = VmState(address(vm)).lastFrameGas().gasRefunded;
         if (!ok) {
             assembly ("memory-safe") {
