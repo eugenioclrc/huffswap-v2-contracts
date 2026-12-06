@@ -19,6 +19,9 @@ pragma solidity ^0.8.4;
 ///         callback gets only amountIn and `data`: put the tokens and the outside route in `data`. amountInMax bounds
 ///         only the vault's slippage; check the profit here, as a balance delta.
 ///
+///         `src/examples/FlashCalleeBase.sol` is a base that does the sender check and the exact approval (example
+///         code, not audited).
+///
 ///         The vault holds its lock for the whole call: from the callback only `transfer`, `transferFrom`,
 ///         `approve`, `setOperator` and the views run; every other vault function reverts `Reentrancy()`.
 ///

@@ -6,14 +6,17 @@ import {MockERC20} from "forge-std/mocks/MockERC20.sol";
 
 import {HuffSwapVault} from "src/vault/HuffSwapVault.sol";
 import {ExampleFlashLiquidator} from "src/examples/ExampleFlashLiquidator.sol";
+import {FlashCalleeBase} from "src/examples/FlashCalleeBase.sol";
 import {etchWETH} from "../vault/mocks.sol";
 import {deployVault} from "../Deploy.sol";
 
-/// A lender with a fixed 1:1 price: it pulls `repay` of the debt token and pays repay * (1 + bonusBps) of collateral.
+/// A lender with a fixed 1:1 price: it pulls fillBps of `repay` of the debt token (all of it by default) and pays
+/// what it pulled * (1 + bonusBps) of collateral.
 contract MockLender {
     MockERC20 public immutable debtToken;
     MockERC20 public immutable collateral;
     uint256 public immutable bonusBps;
+    uint256 public fillBps = 10_000;
 
     constructor(MockERC20 debtToken_, MockERC20 collateral_, uint256 bonusBps_) {
         debtToken = debtToken_;
@@ -21,9 +24,14 @@ contract MockLender {
         bonusBps = bonusBps_;
     }
 
+    function setFillBps(uint256 fillBps_) external {
+        fillBps = fillBps_;
+    }
+
     function liquidate(address, uint256 repay) external {
-        debtToken.transferFrom(msg.sender, address(this), repay);
-        collateral.transfer(msg.sender, repay * (10_000 + bonusBps) / 10_000);
+        uint256 used = repay * fillBps / 10_000;
+        debtToken.transferFrom(msg.sender, address(this), used);
+        collateral.transfer(msg.sender, used * (10_000 + bonusBps) / 10_000);
     }
 }
 
@@ -77,16 +85,24 @@ contract ExampleFlashLiquidatorTest is Test {
         path[1] = address(a);
     }
 
+    /// V2 getAmountIn of the pool's B for `out` of A, at its current reserves.
+    function _amountIn(uint256 out) internal view returns (uint256) {
+        (uint112 r0, uint112 r1,) = vault.pools(vault.poolId(address(a), address(b)));
+        (uint256 reserveA, uint256 reserveB) = address(a) < address(b) ? (r0, r1) : (r1, r0);
+        return reserveB * out * 1000 / ((reserveA - out) * 997) + 1;
+    }
+
     function test_profitableLiquidation() public {
         (ExampleFlashLiquidator liq, MockLender lender) = _setup(2000); // 20% bonus
         uint256 vaultA = a.balanceOf(address(vault));
         uint256 vaultB = b.balanceOf(address(vault));
         (uint112 r0, uint112 r1,) = vault.pools(vault.poolId(address(a), address(b)));
+        uint256 profit = 12e18 - _amountIn(10e18); // the lender pays 10e18 * 1.2 of B
 
         vm.prank(owner);
         liq.liquidate(address(lender), borrower, _path(), 10e18, 0);
 
-        assertGt(b.balanceOf(owner), 0, "profit in B");
+        assertEq(b.balanceOf(owner), profit, "profit in B");
         assertEq(a.balanceOf(owner), 0);
         assertEq(a.balanceOf(address(liq)), 0);
         assertEq(b.balanceOf(address(liq)), 0);
@@ -114,23 +130,49 @@ contract ExampleFlashLiquidatorTest is Test {
         liq.liquidate(address(lender), borrower, _path(), 10e18, 10e18);
     }
 
+    function test_minProfitBoundary() public {
+        (ExampleFlashLiquidator liq, MockLender lender) = _setup(2000);
+        uint256 profit = 12e18 - _amountIn(10e18);
+
+        vm.prank(owner);
+        vm.expectRevert(ExampleFlashLiquidator.NoProfit.selector);
+        liq.liquidate(address(lender), borrower, _path(), 10e18, profit + 1);
+
+        vm.prank(owner);
+        liq.liquidate(address(lender), borrower, _path(), 10e18, profit);
+        assertEq(b.balanceOf(owner), profit);
+    }
+
+    /// The lender takes half the debt: the unused A goes to the owner with the profit, and no allowance stays live.
+    function test_partialFillSweepsDebtToken() public {
+        (ExampleFlashLiquidator liq, MockLender lender) = _setup(15_000); // 150% bonus covers the half fill
+        lender.setFillBps(5000);
+        uint256 profit = 12.5e18 - _amountIn(10e18); // the lender pays 5e18 * 2.5 of B
+
+        vm.prank(owner);
+        liq.liquidate(address(lender), borrower, _path(), 10e18, 0);
+
+        assertEq(a.balanceOf(address(lender)), 5e18);
+        assertEq(a.balanceOf(owner), 5e18, "unused debt token swept");
+        assertEq(b.balanceOf(owner), profit, "profit in B");
+        assertEq(a.balanceOf(address(liq)), 0);
+        assertEq(b.balanceOf(address(liq)), 0);
+        assertEq(a.allowance(address(liq), address(lender)), 0, "no live allowance to the lender");
+        assertEq(b.allowance(address(liq), address(vault)), 0);
+    }
+
     function test_onlyOwner() public {
         (ExampleFlashLiquidator liq, MockLender lender) = _setup(2000);
         vm.expectRevert(ExampleFlashLiquidator.NotOwner.selector);
         liq.liquidate(address(lender), borrower, _path(), 10e18, 0);
     }
 
-    function test_callbackOnlyFromVault() public {
+    function test_callbackOnlyFromVault(address caller) public {
+        vm.assume(caller != address(vault));
         (ExampleFlashLiquidator liq,) = _setup(2000);
-        vm.expectRevert(ExampleFlashLiquidator.NotVault.selector);
-        liq.huffSwapFlashCallback(1e18, "");
-    }
-
-    function test_callbackOnlyWhileInProgress() public {
-        (ExampleFlashLiquidator liq,) = _setup(2000);
-        vm.prank(address(vault));
-        vm.expectRevert(ExampleFlashLiquidator.NotInProgress.selector);
-        liq.huffSwapFlashCallback(1e18, "");
+        vm.prank(caller);
+        vm.expectRevert(FlashCalleeBase.NotVault.selector);
+        liq.huffSwapFlashCallback(1e18, abi.encode(address(b), bytes("")));
     }
 }
 

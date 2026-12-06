@@ -69,9 +69,6 @@ contract GasBurningCallee is IHuffSwapFlashCallee {
     }
 }
 
-/// flashSwapThenPay on both implementations: same success, return or revert data and vault logs (_same), and the same
-/// state seen from inside the callback. Each call also asserts the outcome it should have, so two vaults that fail
-/// the same way early never pass for coverage of the path behind that failure.
 /// A callee whose callback returns n bytes (first word 1) and pays by the approval _fund gave it.
 contract ReturningCallee {
     uint256 public n;
@@ -90,6 +87,9 @@ contract ReturningCallee {
     }
 }
 
+/// flashSwapThenPay on both implementations: same success, return or revert data and vault logs (_same), and the same
+/// state seen from inside the callback. Each call also asserts the outcome it should have, so two vaults that fail
+/// the same way early never pass for coverage of the path behind that failure.
 contract HuffFlashSwapTest is HuffSwapFixture {
     error CalleeError(uint256 code);
 
