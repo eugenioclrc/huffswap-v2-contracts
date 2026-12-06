@@ -13,7 +13,7 @@ fail). It was written and partly run in huffswap-v2-core, against:
 - the Huff vault of commit `a03f141` of huffswap-v2-core (branch `feat/vault-huff`), 12,869 bytes of initcode.
   The Huff code changed after it, among other things so that a static call halts like the Solidity modifier, and
   later transfer, transferFrom, approve and setOperator lost their lock (in both vaults); the pinned initcode was
-  then 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor) and is now 17,764 (the 17,754-byte runtime
+  then 12,790 bytes (the 12,780-byte runtime plus a 10-byte constructor) and is now 19,182 (the 19,172-byte runtime
   plus the same constructor), with the functions listed under Coverage below;
 - a Solidity reference compiled without the optimizer (that repository's `foundry.toml` did not enable it at that
   commit). This repository compiles it with the optimizer at 1,000,000 runs.
@@ -29,13 +29,14 @@ Partial runs on that bytecode gave 57 PASS, 3 FAIL and 6 ERROR in total:
 - 3 of the 6 ERRORs are in the dispatch `pathDecode` checks (`check_equiv_dispatch_pathDecode_*` in `dispatch.t.sol`).
 
 **Coverage.** The harness does not cover the functions added after it was written: `swapExactOut`,
-`swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()`. None has a
-`check_` function, although the pinned bytecode includes them, so [the claim](#the-claim) covers only the functions that
-have a check, not these six, and its induction does not close over this bytecode. The tests cover them:
-`test/vault/HuffSwapOut.t.sol`, `test/vault/HuffDepositETH.t.sol` and `test/invariant/VaultEquivalence.t.sol`.
+`swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH`, `WETH()` and
+`flashSwapThenPay`. None has a `check_` function, although the pinned bytecode includes them, so [the claim](#the-claim)
+covers only the functions that have a check, not these seven, and its induction does not close over this bytecode.
+The tests cover them: `test/vault/HuffSwapOut.t.sol`, `test/vault/HuffDepositETH.t.sol`,
+`test/vault/HuffFlashSwap.t.sol`, `test/vault/FlashSwap.t.sol` and `test/invariant/VaultEquivalence.t.sol`.
 The dispatch checks in `dispatch.t.sol` are out of date, not only incomplete: they hard-code the earlier dispatcher
 (23 functions, a 32-entry table and its hash), so they fail on this bytecode until they are rewritten for the
-64-entry table and the 29 functions.
+64-entry table and the 30 functions.
 
 Nothing in this directory has been run with halmos since then. Without halmos, `forge test --match-path 'test/halmos/equiv/*'` runs
 the 35 forge tests of this directory (below); they pass on this bytecode.
@@ -84,7 +85,7 @@ equality is covered by the concrete and fuzz equivalence tests (`test/vault/Huff
 | `run-remote.sh` | runs halmos on the host named by `FV_HOST`, through `halmos-run.sh` |
 | `halmos-run.sh` | the resource-capped runner that `run-remote.sh` starts on the host |
 
-Pinned bytecode: 17,764 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
+Pinned bytecode: 19,182 bytes of initcode (hnc 1.7.1); `VAULT_SOURCE_COMMIT` in `VaultBytecode.sol` names the commit of this
 repository it was generated from. After changing the Huff sources, run `test/halmos/equiv/gen-bytecode.sh`, then
 `forge test --match-path test/halmos/equiv/VaultBytecode.t.sol`.
 

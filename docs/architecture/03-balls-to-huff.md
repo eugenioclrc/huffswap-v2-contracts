@@ -36,13 +36,13 @@ flowchart TD
     V --> G["gen-bytecode.sh<br/>pins VaultBytecode.sol"]
 ```
 
-The libraries are not concatenated: `template.huff` includes them ([template.huff:98-101](../../src/vault/huff/template.huff#L98-L101)), and `src/Vault.huff` includes `main.huff` ([Vault.huff:5](../../src/Vault.huff#L5)). CI does not run BALLS or `build.sh`. It runs `forge build --sizes` and `forge test` ([.github/workflows/test.yml](../../.github/workflows/test.yml)), so what CI tests is the committed `.huff` output.
+The libraries are not concatenated: `template.huff` includes them ([template.huff:100-103](../../src/vault/huff/template.huff#L100-L103)), and `src/Vault.huff` includes `main.huff` ([Vault.huff:5](../../src/Vault.huff#L5)). CI does not run BALLS or `build.sh`. It runs `forge build --sizes` and `forge test` ([.github/workflows/test.yml](../../.github/workflows/test.yml)), so what CI tests is the committed `.huff` output.
 
 ## What BALLS does
 
-BALLS describes itself as an experimental compiler for Huff authors: you write EVM operations on named values, and it chooses their evaluation order and inserts the `DUP`, `SWAP` and `POP` instructions that put operands in place. Each `fn` becomes one Huff macro, with a comment that shows the stack after each instruction. The README of this repository says the same ([README.md:40](../../README.md#L40)).
+BALLS describes itself as an experimental compiler for Huff authors: you write EVM operations on named values, and it chooses their evaluation order and inserts the `DUP`, `SWAP` and `POP` instructions that put operands in place. Each `fn` becomes one Huff macro, with a comment that shows the stack after each instruction. The README of this repository says the same ([README.md:41](../../README.md#L41)).
 
-What BALLS cannot express is control flow. It has no `if`/`else` and no loops ([template.huff:180-181](../../src/vault/huff/template.huff#L180-L181)). A `fn` body is straight-line code. Every branch and the two hop loops are hand-written Huff macros in `template.huff`, covered below.
+What BALLS cannot express is control flow. It has no `if`/`else` and no loops ([template.huff:183-184](../../src/vault/huff/template.huff#L183-L184)). A `fn` body is straight-line code. Every branch and the two hop loops are hand-written Huff macros in `template.huff`, covered below.
 
 ### A fn and its output
 
@@ -94,7 +94,7 @@ A call to another `fn` becomes a macro invocation, which `hnc` expands in place:
 
 ### The `-d` scheduler
 
-BALLS has a default heuristic scheduler and a Dijkstra scheduler. According to the BALLS 0.0.5 README, the Dijkstra one searches the action graph of its backward scheduler by SWAP cost. `build.sh` uses it for every source ([build.sh:19](../../build.sh#L19), [build.sh:33](../../build.sh#L33)), and the README states that the gas figures come from the `.huff` files it generates ([README.md:57](../../README.md#L57)).
+BALLS has a default heuristic scheduler and a Dijkstra scheduler. According to the BALLS 0.0.5 README, the Dijkstra one searches the action graph of its backward scheduler by SWAP cost. `build.sh` uses it for every source ([build.sh:19](../../build.sh#L19), [build.sh:33](../../build.sh#L33)), and the README states that the gas figures come from the `.huff` files it generates ([README.md:58](../../README.md#L58)).
 
 BALLS also has a separate proof mode (`--prove-swaps`) that certifies the minimum SWAP count of a macro at a given stack depth. The build does not use it, so this repository makes no claim that any macro has the minimum number of SWAPs.
 
@@ -119,10 +119,10 @@ extern _CREDIT() stack(3, 0) writes(CONTROL_FLOW, STORAGE, MEMORY)       // Ledg
 - `stack(in, out)` is the number of words the macro takes from the stack and leaves on it. BALLS cannot read Huff, so this is all it knows about the macro's stack.
 - `reads(...)` and `writes(...)` list its effects on named resources (`CONTROL_FLOW`, `MEMORY`, `STORAGE`, `RECEIPT_LOGS` and others). Per the BALLS README, `reads(X)` keeps the call after the last write to X, and `writes(X)` keeps it after the last write to X and after every read of X since. Built-in opcodes that write state read `CONTROL_FLOW`.
 
-The scheduler reorders statements to save stack operations, and these lists are the only thing that tells it which reorders would change behaviour ([template.huff:176-180](../../src/vault/huff/template.huff#L176-L180)). Three cases from this repository:
+The scheduler reorders statements to save stack operations, and these lists are the only thing that tells it which reorders would change behaviour ([template.huff:179-183](../../src/vault/huff/template.huff#L179-L183)). Three cases from this repository:
 
 - **Checks.** `REQUIRE`, `REVERT_EMPTY_IF` and `LOAD_ADDRESS` write `CONTROL_FLOW`. An `sstore`, `mstore` or `log` cannot move above them, so state is written only after its checks, and checks keep their source order. The port relies on that: the first failing check decides the revert data, and it must be the reference's.
-- **Scratch memory.** The slot helpers declare `writes(MEMORY)`, so they stay ordered against other writes to scratch ([Slots.balls:9-11](../../src/vault/huff/Slots.balls#L9-L11)). The same holds for `_POOL_ID` where `SwapOut.balls` calls it ([SwapOut.balls:89](../../src/vault/huff/SwapOut.balls#L89)).
+- **Scratch memory.** The slot helpers declare `writes(MEMORY)`, so they stay ordered against other writes to scratch ([Slots.balls:9-11](../../src/vault/huff/Slots.balls#L9-L11)). The same holds for `_POOL_ID` where `SwapOut.balls` calls it ([SwapOut.balls:106](../../src/vault/huff/SwapOut.balls#L106)).
 - **Pure helpers.** `TERNARY`, `SQRT` and `MIN` declare no effects in `Liquidity.balls` ([Liquidity.balls:36-38](../../src/vault/huff/Liquidity.balls#L36-L38)), so the scheduler may place them anywhere their operands allow.
 
 BALLS has no way to check a declaration against the Huff it describes. A wrong `stack` count or a missing effect gives a schedule built on a false assumption. That is why CLAUDE.md asks to change a macro's stack or effects and every declaration of it together. A `fn` of another file is declared by hand too, with effects written to match its body (`_CREDIT` above).
@@ -131,11 +131,11 @@ BALLS has no way to check a declaration against the Huff it describes. A wrong `
 
 The Huff that BALLS cannot generate lives in `template.huff` and `src/libraries/`:
 
-- **Reverts and checks:** `REQUIRE` and `_REVERT` ([Errors.huff:2-12](../../src/libraries/Errors.huff#L2-L12)), `LOAD_ADDRESS`, `REVERT_EMPTY_IF`, `PANIC_IF`, `BUBBLE_REVERT_UNLESS` ([template.huff:190-231](../../src/vault/huff/template.huff#L190-L231)). Each one is a conditional jump over a revert.
-- **The lock:** `LOCK` and `UNLOCK` in transient storage ([ReentrancyGuard.huff:7-22](../../src/libraries/ReentrancyGuard.huff#L7-L22)), and `CHECK_UNLOCKED` for the pool functions with no external call ([template.huff:245-250](../../src/vault/huff/template.huff#L245-L250)).
-- **`AUTHORIZE`**, `transferFrom`'s permission check, with its three exits ([template.huff:260-276](../../src/vault/huff/template.huff#L260-L276)).
-- **Branches that pick one of two BALLS fns:** `FIRST_OR_NEXT`, `REPAIR_UNLESS`, `CREDIT_EXCESS_IF_ANY`, `TWAP_IF` (liquidity), `FIRST_HOP_CHECKS`, `HOP_BY_DIRECTION`, `SWAP_TWAP_IF` (exact-input swaps) and `HOP_OUT_BY_DIRECTION` (exact-output swaps), between [template.huff:285](../../src/vault/huff/template.huff#L285) and [template.huff:430](../../src/vault/huff/template.huff#L430).
-- **The two loops:** `HOPS` walks an exact-input path from the first pool to the last ([template.huff:355-368](../../src/vault/huff/template.huff#L355-L368)); `HOPS_OUT` walks an exact-output path from the last pool to the first ([template.huff:405-418](../../src/vault/huff/template.huff#L405-L418)).
+- **Reverts and checks:** `REQUIRE` and `_REVERT` ([Errors.huff:2-12](../../src/libraries/Errors.huff#L2-L12)), `LOAD_ADDRESS`, `REVERT_EMPTY_IF`, `PANIC_IF`, `BUBBLE_REVERT_UNLESS` ([template.huff:193-234](../../src/vault/huff/template.huff#L193-L234)). Each one is a conditional jump over a revert.
+- **The lock:** `LOCK` and `UNLOCK` in transient storage ([ReentrancyGuard.huff:7-22](../../src/libraries/ReentrancyGuard.huff#L7-L22)), and `CHECK_UNLOCKED` for the pool functions with no external call ([template.huff:248-253](../../src/vault/huff/template.huff#L248-L253)).
+- **`AUTHORIZE`**, `transferFrom`'s permission check, with its three exits ([template.huff:263-279](../../src/vault/huff/template.huff#L263-L279)).
+- **Branches that pick one of two BALLS fns:** `FIRST_OR_NEXT`, `REPAIR_UNLESS`, `CREDIT_EXCESS_IF_ANY`, `TWAP_IF` (liquidity), `FIRST_HOP_CHECKS`, `HOP_BY_DIRECTION`, `SWAP_TWAP_IF` (exact-input swaps) and `HOP_OUT_BY_DIRECTION` (exact-output swaps), between [template.huff:288](../../src/vault/huff/template.huff#L288) and [template.huff:433](../../src/vault/huff/template.huff#L433).
+- **The two loops:** `HOPS` walks an exact-input path from the first pool to the last ([template.huff:358-371](../../src/vault/huff/template.huff#L358-L371)); `HOPS_OUT` walks an exact-output path from the last pool to the first ([template.huff:408-421](../../src/vault/huff/template.huff#L408-L421)).
 
 Each macro's comment gives its stack shape and effects, and the `extern` lines in the `.balls` files must match them.
 
@@ -178,11 +178,11 @@ fn _HOP_NEXT(amountIn, pos, tokenIn) -> (tokenIn, tokenOut, amountIn, nextPos, t
 }
 ```
 
-It returns five words in the layout `HOPS` expects at the top of its loop ([template.huff:364](../../src/vault/huff/template.huff#L364)). The loop then reads `nextPos` with a fixed `dup3` ([template.huff:363](../../src/vault/huff/template.huff#L363)). If someone reorders the results of `_HOP_NEXT` and does not edit `HOPS`, the loop reads the wrong word. The repository relies on the tests to catch such a mismatch. The commit that last changed this layout, c9f3dca, added `test_threeHopsExactIn` and `test_threeHopsExactOut`, because only a path of three pools runs a hop that starts from what `_HOP_NEXT` or `_HOP_OUT_NEXT` left. Its message says both tests fail with the old `dup` indices.
+It returns five words in the layout `HOPS` expects at the top of its loop ([template.huff:367](../../src/vault/huff/template.huff#L367)). The loop then reads `nextPos` with a fixed `dup3` ([template.huff:366](../../src/vault/huff/template.huff#L366)). If someone reorders the results of `_HOP_NEXT` and does not edit `HOPS`, the loop reads the wrong word. The repository relies on the tests to catch such a mismatch. The commit that last changed this layout, c9f3dca, added `test_threeHopsExactIn` and `test_threeHopsExactOut`, because only a path of three pools runs a hop that starts from what `_HOP_NEXT` or `_HOP_OUT_NEXT` left. Its message says both tests fail with the old `dup` indices.
 
 ## The stack convention
 
-Every stack comment in the port lists the bottom first and the top last: `[a, b, top]`. When BALLS calls a macro `F(x, y, z)`, `x` ends on top, so `F` sees `[z, y, x]`. A `fn`'s first return value is left on top ([template.huff:94-95](../../src/vault/huff/template.huff#L94-L95)).
+Every stack comment in the port lists the bottom first and the top last: `[a, b, top]`. When BALLS calls a macro `F(x, y, z)`, `x` ends on top, so `F` sees `[z, y, x]`. A `fn`'s first return value is left on top ([template.huff:96-97](../../src/vault/huff/template.huff#L96-L97)).
 
 So the hand-written `HOPS` comment `takes: [last, amount, pos]` describes the BALLS call `HOPS(pos, amount, last)` ([Swap.balls:30-32](../../src/vault/huff/Swap.balls#L30-L32)), which `_ROUTE` writes as `HOPS(firstPos, amountIn, lastPos)` ([Swap.balls:283](../../src/vault/huff/Swap.balls#L283)). A hand-written caller of a BALLS `fn` pushes the last argument first; `AUTHORIZE` does this for the slot helpers ([Slots.balls:26-27](../../src/vault/huff/Slots.balls#L26-L27)).
 
@@ -194,7 +194,7 @@ Because the scheduler cannot change a `fn`'s entry and exit layouts, the order o
 - **2ab4e6a**, "perf: reorder the parameters of eight BALLS fns". Its message describes an exhaustive search over the parameter orders of every `fn` with two or more parameters that no hand-written macro calls: all permutations, every call site rewritten, scored by runtime size, two passes. It found better orders for eight: `ERC20_TRANSFER`, `_SWAP_UPDATE`, `_MULC`, `_DECODE_PATH`, `_QUOTE`, `_TRANSFER_FROM_CALLER`, `_REMOVE` and `_ADD_PREPARE`. It reports runtime 17,851 to 17,778 bytes, 6 to 27 gas less per swap, and no figure going up.
 - **c9f3dca**, "perf: reorder the loop and TWAP callbacks of the Huff swaps". It searched the `fn`s that hand-written macros call, which the previous search had left out; changing one of them means editing `template.huff` too. `_SWAP_TWAP` became `(id, elapsed, packed)` and `SWAP_TWAP_IF` now tests `elapsed` with `dup2`. `_HOPS_START`, `_HOP_NEXT` and their exact-output twins now return the position above the carried token, and `HOPS` and `HOPS_OUT` read it with `dup3`. It reports runtime 17,778 to 17,754 bytes, and every swap 6 gas cheaper for one hop and 9 for two (3 in the same block).
 
-These figures come from the commit messages and were measured at those commits. The current runtime size, 17,754 bytes, is the one in the "Runtime bytecode (bytes)" row of the table under [README: Solidity and BALLS/Huff, every function](../../README.md#solidity-and-ballshuff-every-function) ([README.md:211](../../README.md#L211)). Current gas figures are in that table; see also [05-gas.md](05-gas.md).
+These figures come from the commit messages and were measured at those commits. The current runtime size, 19,172 bytes, is the one in the "Runtime bytecode (bytes)" row of the table under [README: Solidity and BALLS/Huff, every function](../../README.md#solidity-and-ballshuff-every-function) ([README.md:212](../../README.md#L212)). Current gas figures are in that table; see also [05-gas.md](05-gas.md).
 
 If a hand-written macro calls a `fn`, changing the order of its parameters or results means editing both files, and it changes the SWAP count.
 
@@ -208,7 +208,7 @@ If a hand-written macro calls a `fn`, changing the order of its parameters or re
 | `test/halmos/equiv/VaultBytecode.sol` | generated | `test/halmos/equiv/gen-bytecode.sh` (`hnc -e cancun -b src/Vault.huff`) |
 | `src/Vault.huff`, `src/vault/huff/template.huff`, `src/libraries/Errors.huff`, `src/libraries/ReentrancyGuard.huff` | hand-written | |
 
-A hand edit to a generated file is lost at the next `./build.sh`. The generated files are committed, and the README states that `FORCE=1 ./build.sh` regenerates them byte for byte with BALLS 0.0.5 ([README.md:266](../../README.md#L266)). After any change to the Huff bytecode, CLAUDE.md asks for `./build.sh`, then `gen-bytecode.sh`, then `forge test`; `VaultBytecodeTest` fails while the pinned initcode is stale.
+A hand edit to a generated file is lost at the next `./build.sh`. The generated files are committed, and the README states that `FORCE=1 ./build.sh` regenerates them byte for byte with BALLS 0.0.5 ([README.md:291](../../README.md#L291)). After any change to the Huff bytecode, CLAUDE.md asks for `./build.sh`, then `gen-bytecode.sh`, then `forge test`; `VaultBytecodeTest` fails while the pinned initcode is stale.
 
 ## The build cache
 
@@ -218,7 +218,7 @@ The cache covers BALLS only. `main.huff` is reassembled and `src/Vault.huff` is 
 
 ## The dispatcher checks
 
-`src/Vault.huff` routes a call in three steps ([Vault.huff:40-57](../../src/Vault.huff#L40-L57)). `swapInternal` is compared first. Every other selector indexes a 64-entry jump table, `VAULT_DISPATCH`, through the hash `((sig * 337) >> 25) & 63` ([Vault.huff:60-69](../../src/Vault.huff#L60-L69), [Vault.huff:79-85](../../src/Vault.huff#L79-L85)). Every target re-checks the full selector, with `callvalue` folded in through `SEL_NONPAYABLE` ([Vault.huff:72-74](../../src/Vault.huff#L72-L74)); `depositETH`, the only payable function, compares the selector alone ([Vault.huff:134-137](../../src/Vault.huff#L134-L137)).
+`src/Vault.huff` routes a call in three steps ([Vault.huff:41-58](../../src/Vault.huff#L41-L58)). `swapInternal` is compared first. Every other selector indexes a 64-entry jump table, `VAULT_DISPATCH`, through the hash `((sig * 337) >> 25) & 63` ([Vault.huff:62-71](../../src/Vault.huff#L62-L71), [Vault.huff:81-87](../../src/Vault.huff#L81-L87)). Every target re-checks the full selector, with `callvalue` folded in through `SEL_NONPAYABLE` ([Vault.huff:74-76](../../src/Vault.huff#L74-L76)); `depositETH`, the only payable function, compares the selector alone ([Vault.huff:136-139](../../src/Vault.huff#L136-L139)).
 
 The hash is perfect only for this set of selectors, and the table and labels are written by hand. A mistake there would not fail to compile: a wrong label sends a selector to the wrong body or to `not_found`. So after compiling, `build.sh` checks the table against the `#define function` list ([build.sh:54-76](../../build.sh#L54-L76)). For every function but `swapInternal`, it computes the selector with `cast sig` and the bucket with the same hash, and fails when:
 
@@ -228,7 +228,7 @@ The hash is perfect only for this set of selectors, and the table and labels are
 - bucket N of the table does not hold `jt_N`;
 - a bucket no selector hashes to holds anything but `not_found`.
 
-A new external function therefore needs a free bucket, or a new multiplier and shift in both `MAIN` and this check ([Vault.huff:58-59](../../src/Vault.huff#L58-L59)).
+A new external function therefore needs a free bucket, or a new multiplier and shift in both `MAIN` and this check ([Vault.huff:59-61](../../src/Vault.huff#L59-L61)).
 
 ## Where to read next
 

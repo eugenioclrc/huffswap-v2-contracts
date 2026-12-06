@@ -2,7 +2,7 @@
 
 Here is how the BALLS/Huff port (a fork of Philogy's BALLS, see [03-balls-to-huff.md](03-balls-to-huff.md)) lays out its state, uses memory and routes a call to a function body, and why. It covers the port only. The Solidity contract (`src/vault/HuffSwapVault.sol` and `src/vault/VaultLedger.sol`) is the main implementation and the spec; the port is experimental. The two are tested to behave the same from outside, byte for byte, for every real pool and account (one deviation is accepted, see [The consequence for views with non-pool ids](#the-consequence-for-views-with-non-pool-ids)), but that is not proven: the halmos harness has not been run on the current bytecode, and neither implementation is audited (README: [Two implementations](../../README.md#two-implementations), [Formal verification](../../README.md#formal-verification), [Security](../../README.md#security)).
 
-The source of truth for everything below is the header of [template.huff](../../src/vault/huff/template.huff#L1) and the dispatcher in [Vault.huff](../../src/Vault.huff#L40). The line links point at the working tree (HEAD `500baa8`).
+The source of truth for everything below is the header of [template.huff](../../src/vault/huff/template.huff#L1) and the dispatcher in [Vault.huff](../../src/Vault.huff#L41). The line links point at the working tree (checked after commit `e7ae7e8`).
 
 ## Storage layout
 
@@ -21,7 +21,7 @@ The port does not use Solidity's mapping layout. The header says so at the top o
 | isOperator[owner][spender] | `keccak256(owner \| OPERATOR_TAG ‖ spender)` | two nested keccaks |
 | reentrancy lock (transient) | `LOCKED_SLOT` = 0 | `keccak256("huffswap.vault.lock") - 1` |
 
-Here `poolId = keccak256(token0 ‖ token1)` with `token0 < token1` ([template.huff:43](../../src/vault/huff/template.huff#L43)), `|` is bitwise or and `‖` is concatenation of 32-byte words ([template.huff:51](../../src/vault/huff/template.huff#L51)). The reference declarations are in [VaultLedger.sol:24-30](../../src/vault/VaultLedger.sol#L24) and [HuffSwapVault.sol:41-50](../../src/vault/HuffSwapVault.sol#L41) and [HuffSwapVault.sol:68-69](../../src/vault/HuffSwapVault.sol#L68).
+Here `poolId = keccak256(token0 ‖ token1)` with `token0 < token1` ([template.huff:43](../../src/vault/huff/template.huff#L43)), `|` is bitwise or and `‖` is concatenation of 32-byte words ([template.huff:51](../../src/vault/huff/template.huff#L51)). The reference declarations are in [VaultLedger.sol:24-30](../../src/vault/VaultLedger.sol#L24) and [HuffSwapVault.sol:42-51](../../src/vault/HuffSwapVault.sol#L42) and [HuffSwapVault.sol:69-70](../../src/vault/HuffSwapVault.sol#L69).
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,7 @@ flowchart LR
 
 Each ledger entry is one keccak256 of a tagged preimage, not one keccak per mapping level ([Slots.balls:5-7](../../src/vault/huff/Slots.balls#L5)). A balance (`owner ‖ id`), an operator flag (`owner ‖ spender`) and a pool (`token0 ‖ token1`) all hash 64 bytes. Without a tag, `balanceOf[token0][uint160(token1)]` would share the slot of the pool word of `(token0, token1)`, and `balanceOf[owner][uint160(spender)]` that of `isOperator[owner][spender]` ([Slots.balls:13-17](../../src/vault/huff/Slots.balls#L13)).
 
-The tags are `1 << 160`, `2 << 160` and `3 << 160` ([template.huff:106-108](../../src/vault/huff/template.huff#L106)). They sit in bits 160..161 of the first preimage word, above any clean address, so each family's first word lies in its own range: `[0, 2^160)` for pools, `[1 << 160, 2 << 160)` for balances, `[3 << 160, 4 << 160)` for operators ([Slots.balls:17-20](../../src/vault/huff/Slots.balls#L17)). The allowance preimage is 96 bytes and cannot meet the others; its tag keeps the scheme uniform. This holds only when `owner` is a clean address, which is invariant 1 below ([Slots.balls:22-24](../../src/vault/huff/Slots.balls#L22)).
+The tags are `1 << 160`, `2 << 160` and `3 << 160` ([template.huff:108-110](../../src/vault/huff/template.huff#L108)). They sit in bits 160..161 of the first preimage word, above any clean address, so each family's first word lies in its own range: `[0, 2^160)` for pools, `[1 << 160, 2 << 160)` for balances, `[3 << 160, 4 << 160)` for operators ([Slots.balls:17-20](../../src/vault/huff/Slots.balls#L17)). The allowance preimage is 96 bytes and cannot meet the others; its tag keeps the scheme uniform. This holds only when `owner` is a clean address, which is invariant 1 below ([Slots.balls:22-24](../../src/vault/huff/Slots.balls#L22)).
 
 ### The consequence for views with non-pool ids
 
@@ -53,7 +53,7 @@ This is the one accepted deviation from the reference. For any real token pair, 
 
 ### The packed pool word
 
-The pool word is `reserve0 | reserve1 << 112 | blockTimestampLast << 224` ([template.huff:45-46](../../src/vault/huff/template.huff#L45)), the same packing Solidity uses for `struct Pool` ([HuffSwapVault.sol:41-45](../../src/vault/HuffSwapVault.sol#L41)). One `sload` gives both reserves and the last timestamp. The port unpacks with `and(packed, MASK112)`, `and(shr(0x70, packed), MASK112)` and `shr(0xe0, packed)` ([Views.balls:92-95](../../src/vault/huff/Views.balls#L92)). It writes the word in one `sstore` with the low 32 bits of the timestamp ([Swap.balls:187](../../src/vault/huff/Swap.balls#L187)). The fields do not overlap because every new reserve is checked against `type(uint112).max` first (invariant 5).
+The pool word is `reserve0 | reserve1 << 112 | blockTimestampLast << 224` ([template.huff:45-46](../../src/vault/huff/template.huff#L45)), the same packing Solidity uses for `struct Pool` ([HuffSwapVault.sol:42-46](../../src/vault/HuffSwapVault.sol#L42)). One `sload` gives both reserves and the last timestamp. The port unpacks with `and(packed, MASK112)`, `and(shr(0x70, packed), MASK112)` and `shr(0xe0, packed)` ([Views.balls:92-95](../../src/vault/huff/Views.balls#L92)). It writes the word in one `sstore` with the low 32 bits of the timestamp ([Swap.balls:187](../../src/vault/huff/Swap.balls#L187)). The fields do not overlap because every new reserve is checked against `type(uint112).max` first (invariant 5).
 
 ## Invariants the unchecked code relies on
 
@@ -69,14 +69,15 @@ These are stated and argued in comments, and exercised by the tests and invarian
 
 ## Memory rules
 
-The port has no free memory pointer ([template.huff:89-92](../../src/vault/huff/template.huff#L89)). Memory has two regions:
+The port has no free memory pointer ([template.huff:89-92](../../src/vault/huff/template.huff#L89)). Memory has two regions, and one call frame that can span both:
 
 | Range | Use | Rule |
 |---|---|---|
 | `0x00..0x7f` | scratch: slot preimages, token call buffers, event data, return data | each write is consumed (hashed, logged, sent or returned) before the next one overwrites it |
 | `0x80..0x17f` | the per-call frame of `Liquidity.balls` | lives across that file's token calls, so no macro it calls writes at `0x80` or above |
+| `0x1c..0x80 + ceil32(len)` | `flashSwapThenPay`'s callback calldata: the selector, `amountIn`, the offset and length of `data`, then `data` and its zero padding (`len` is its length) | written right before the callback's `CALL` and dead once it returns; no liquidity frame is live during a swap |
 
-Solidity keeps a free memory pointer and allocates; the port instead fixes where each value goes. The swaps keep their values on the stack and use only scratch, and each function writes and consumes its own scratch ([Swap.balls:40-44](../../src/vault/huff/Swap.balls#L40)). The liquidity functions need values that survive the token calls of `_PULL` and `ERC20_TRANSFER`, which also use scratch, so they keep a frame above it ([Liquidity.balls:63-75](../../src/vault/huff/Liquidity.balls#L63)):
+Solidity keeps a free memory pointer and allocates; the port instead fixes where each value goes. The swaps keep their values on the stack and use only scratch, and each function writes and consumes its own scratch ([Swap.balls:40-44](../../src/vault/huff/Swap.balls#L40)). The exception is `flashSwapThenPay`'s callback calldata, which runs past `0x80` when `data` is not empty ([SwapOut.balls:45-51](../../src/vault/huff/SwapOut.balls#L45)). The liquidity functions need values that survive the token calls of `_PULL` and `ERC20_TRANSFER`, which also use scratch, so they keep a frame above it ([Liquidity.balls:63-75](../../src/vault/huff/Liquidity.balls#L63)):
 
 | Offset | Frame word |
 |---|---|
@@ -90,21 +91,21 @@ The frame is filled once by `_LOAD_POOL` ([Liquidity.balls:394-403](../../src/va
 
 ## The lock
 
-The lock lives in transient storage (EIP-1153) at slot `LOCKED_SLOT = 0` ([template.huff:103](../../src/vault/huff/template.huff#L103)). The reference uses `keccak256("huffswap.vault.lock") - 1` ([VaultLedger.sol:24](../../src/vault/VaultLedger.sol#L24)). The header explains why the slot number can differ: transient storage is private to the contract and cleared after the transaction, so the number cannot be observed ([template.huff:67-69](../../src/vault/huff/template.huff#L67)).
+The lock lives in transient storage (EIP-1153) at slot `LOCKED_SLOT = 0` ([template.huff:105](../../src/vault/huff/template.huff#L105)). The reference uses `keccak256("huffswap.vault.lock") - 1` ([VaultLedger.sol:24](../../src/vault/VaultLedger.sol#L24)). The header explains why the slot number can differ: transient storage is private to the contract and cleared after the transaction, so the number cannot be observed ([template.huff:67-69](../../src/vault/huff/template.huff#L67)).
 
 Three behaviours, matching the reference's `nonReentrant` ([VaultLedger.sol:32-46](../../src/vault/VaultLedger.sol#L32)):
 
 - **`LOCK` / `UNLOCK`** ([ReentrancyGuard.huff:7-22](../../src/libraries/ReentrancyGuard.huff#L7)) for functions that call a token or WETH. `LOCK` reverts `Reentrancy()` if the slot is set, then writes 1; `UNLOCK` writes 0. The swaps release it in `_FINISH` ([Swap.balls:289-293](../../src/vault/huff/Swap.balls#L289)).
-- **`CHECK_UNLOCKED`** ([template.huff:235-250](../../src/vault/huff/template.huff#L235)) for the four pool functions with no external call: `addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal` and `swapExactOutInternal`. Nothing can re-enter them while they run, so they refuse to start inside a locked call but never hold the lock. They still write 0 back to the slot. Only the TSTORE matters, not the value written. The reference's modifier always executes a `TSTORE`, and a `TSTORE` in a static call frame is an exceptional halt. Without the write, a static call to the port would run on and revert later with a custom error instead of halting where the reference halts.
+- **`CHECK_UNLOCKED`** ([template.huff:238-253](../../src/vault/huff/template.huff#L238)) for the four pool functions with no external call: `addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal` and `swapExactOutInternal`. Nothing can re-enter them while they run, so they refuse to start inside a locked call but never hold the lock. They still write 0 back to the slot. Only the TSTORE matters, not the value written. The reference's modifier always executes a `TSTORE`, and a `TSTORE` in a static call frame is an exceptional halt. Without the write, a static call to the port would run on and revert later with a custom error instead of halting where the reference halts.
 - **No lock** for `transfer`, `transferFrom`, `approve` and `setOperator`, by design, as in the reference ([VaultLedger.sol:48-49](../../src/vault/VaultLedger.sol#L48)). README gives the reasoning ([The vault](../../README.md#the-vault), "Reentrancy").
 
-The deadline check runs before the lock in both implementations, so an expired call reverts `Expired()` even inside a locked call or a static call ([HuffSwapVault.sol:61-65](../../src/vault/HuffSwapVault.sol#L61), [Liquidity.balls:113-114](../../src/vault/huff/Liquidity.balls#L113)).
+The deadline check runs before the lock in both implementations, so an expired call reverts `Expired()` even inside a locked call or a static call ([HuffSwapVault.sol:62-66](../../src/vault/HuffSwapVault.sol#L62), [Liquidity.balls:113-114](../../src/vault/huff/Liquidity.balls#L113)).
 
 ## Dispatch
 
 ### Flow
 
-`MAIN` in [Vault.huff:79-88](../../src/Vault.huff#L79) routes a call in three steps, documented in [Vault.huff:40-57](../../src/Vault.huff#L40).
+`MAIN` in [Vault.huff:81-90](../../src/Vault.huff#L81) routes a call in three steps, documented in [Vault.huff:41-58](../../src/Vault.huff#L41).
 
 ```mermaid
 flowchart TD
@@ -122,17 +123,17 @@ flowchart TD
 
 ### Step 1: swapInternal first
 
-`swapInternal` is compared before any hashing ([Vault.huff:81](../../src/Vault.huff#L81)). It is the arbitrage hot path, so it skips the hash and the table. It is not in the table: its selector hashes to bucket 12, which `depositETH` holds ([Vault.huff:41-42](../../src/Vault.huff#L41)).
+`swapInternal` is compared before any hashing ([Vault.huff:83](../../src/Vault.huff#L83)). It is the arbitrage hot path, so it skips the hash and the table. It is not in the table: its selector hashes to bucket 12, which `depositETH` holds ([Vault.huff:42-43](../../src/Vault.huff#L42)).
 
 ### Step 2: the perfect hash
 
-Every other selector is hashed as `((sig * 337) >> 25) & 63`, an index into 64 buckets. `MAIN` computes `((sig * 337) >> 24) & 0x7e`, which is the bucket times 2, the byte offset of its entry in a packed table of 2-byte code offsets ([Vault.huff:82](../../src/Vault.huff#L82)). It copies the 2-byte entry from code to memory `0x1e..0x1f` and jumps to `mload(0x00)`. Memory is still all zero at that point, so the loaded word is the label ([Vault.huff:84-85](../../src/Vault.huff#L84)). The table is [Vault.huff:60-69](../../src/Vault.huff#L60): 28 buckets hold `jt_N` targets, the rest hold `not_found`.
+Every other selector is hashed as `((sig * 337) >> 25) & 63`, an index into 64 buckets. `MAIN` computes `((sig * 337) >> 24) & 0x7e`, which is the bucket times 2, the byte offset of its entry in a packed table of 2-byte code offsets ([Vault.huff:84](../../src/Vault.huff#L84)). It copies the 2-byte entry from code to memory `0x1e..0x1f` and jumps to `mload(0x00)`. Memory is still all zero at that point, so the loaded word is the label ([Vault.huff:86-87](../../src/Vault.huff#L86)). The table is [Vault.huff:62-71](../../src/Vault.huff#L62): 29 buckets hold `jt_N` targets, the rest hold `not_found`.
 
-The reference's 29 external functions are listed in [Vault.huff:7-38](../../src/Vault.huff#L7). Solidity's own dispatcher compares selectors; the port replaces that with one multiply, shift and mask, one `codecopy` and one jump for any selector.
+The reference's 30 external functions are listed in [Vault.huff:7-39](../../src/Vault.huff#L7). Solidity's own dispatcher compares selectors; the port replaces that with one multiply, shift and mask, one `codecopy` and one jump for any selector.
 
 ### Step 3: the selector re-check, with call value folded in
 
-Any 4 bytes land in some bucket, so each target re-checks the full selector. The re-check is the macro `SEL_NONPAYABLE` ([Vault.huff:72-74](../../src/Vault.huff#L72)):
+Any 4 bytes land in some bucket, so each target re-checks the full selector. The re-check is the macro `SEL_NONPAYABLE` ([Vault.huff:74-76](../../src/Vault.huff#L74)):
 
 ```
 <sel> sub callvalue or not_found jumpi
@@ -140,22 +141,22 @@ Any 4 bytes land in some bucket, so each target re-checks the full selector. The
 
 `sel sub` is 0 only for the target's own selector. `callvalue` is or-ed in, so a call with value also jumps to `not_found` and reverts with empty data, which is what Solidity does for a nonpayable function. One `jumpi` covers both checks. Three cases exist:
 
-- 27 targets use `SEL_NONPAYABLE`.
-- `depositETH`, the only payable function, compares the selector alone ([Vault.huff:134-137](../../src/Vault.huff#L134)). Its body rejects a call without value with `InsufficientInputAmount()` ([Ledger.balls:297](../../src/vault/huff/Ledger.balls#L297)).
+- 28 targets use `SEL_NONPAYABLE`.
+- `depositETH`, the only payable function, compares the selector alone ([Vault.huff:136-139](../../src/Vault.huff#L136)). Its body rejects a call without value with `InsufficientInputAmount()` ([Ledger.balls:297](../../src/vault/huff/Ledger.balls#L297)).
 - `swapInternal` skips the table, so it folds `callvalue` into its decoder's empty revert instead ([Swap.balls:302-303](../../src/vault/huff/Swap.balls#L302)).
 
-The reference has no fallback and no `receive`. Both implementations therefore revert with empty data on an unknown selector, on calldata shorter than 4 bytes, and on any call with value except to `depositETH` ([Vault.huff:51-56](../../src/Vault.huff#L51)). The equivalence tests send such calls to both vaults and compare the results ([README, Two implementations](../../README.md#two-implementations)).
+The reference has no fallback and no `receive`. Both implementations therefore revert with empty data on an unknown selector, on calldata shorter than 4 bytes, and on any call with value except to `depositETH` ([Vault.huff:52-57](../../src/Vault.huff#L52)). The equivalence tests send such calls to both vaults and compare the results ([README, Two implementations](../../README.md#two-implementations)).
 
 ### The build.sh check
 
-The hash is collision-free only for the current selector set ([Vault.huff:58-59](../../src/Vault.huff#L58)). `build.sh` checks the source text after it compiles `src/Vault.huff` ([build.sh:54-76](../../build.sh#L54)). For each `#define function` except `swapInternal`, it computes the selector with `cast sig` and the bucket with the same formula ([build.sh:64](../../build.sh#L64)). It fails when:
+The hash is collision-free only for the current selector set ([Vault.huff:59-60](../../src/Vault.huff#L59)). `build.sh` checks the source text after it compiles `src/Vault.huff` ([build.sh:54-76](../../build.sh#L54)). For each `#define function` except `swapInternal`, it computes the selector with `cast sig` and the bucket with the same formula ([build.sh:64](../../build.sh#L64)). It fails when:
 
 - two selectors share a bucket ([build.sh:69](../../build.sh#L69));
 - the selector's re-check is missing, appears more than once, or is not on the line right under `jt_N:` ([build.sh:70](../../build.sh#L70)); the expected re-check is `SEL_NONPAYABLE(__FUNC_SIG(name))`, or the selector-only form for `depositETH()` alone ([build.sh:65-66](../../build.sh#L65));
 - bucket `N` of `VAULT_DISPATCH` is not `jt_N` ([build.sh:71](../../build.sh#L71));
 - an empty bucket holds anything but `not_found` ([build.sh:74-76](../../build.sh#L74)).
 
-The multiplier and shift appear twice, in `MAIN` and in `build.sh`. A new function needs a free bucket, or a new multiplier and shift, new `jt_N` labels and the same change in both places ([Vault.huff:58-59](../../src/Vault.huff#L58)).
+The multiplier and shift appear twice, in `MAIN` and in `build.sh`. A new function needs a free bucket, or a new multiplier and shift, new `jt_N` labels and the same change in both places ([Vault.huff:59-60](../../src/Vault.huff#L59)).
 
 ## Where to read next
 

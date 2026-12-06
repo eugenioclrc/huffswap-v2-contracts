@@ -19,15 +19,15 @@ The vault puts all of this into one contract:
 | User balances | none, everything is in wallets | optional internal balances in the same ledger |
 | ETH | Router02's ETH functions | `depositETH` in, WETH out |
 
-The pool math is Uniswap V2's: the 0.3% fee ([HuffSwapVault.sol:354-355](../../src/vault/HuffSwapVault.sol#L354)), `MINIMUM_LIQUIDITY` ([HuffSwapVault.sol:52](../../src/vault/HuffSwapVault.sol#L52)), uint112 reserves and the TWAP accumulators ([HuffSwapVault.sol:483-496](../../src/vault/HuffSwapVault.sol#L483)). README lists what the vault leaves out (no protocol fee, no flash swap, no `skim`/`sync`) under [The vault](../../README.md#the-vault).
+The pool math is Uniswap V2's: the 0.3% fee ([HuffSwapVault.sol:355-356](../../src/vault/HuffSwapVault.sol#L355)), `MINIMUM_LIQUIDITY` ([HuffSwapVault.sol:53](../../src/vault/HuffSwapVault.sol#L53)), uint112 reserves and the TWAP accumulators ([HuffSwapVault.sol:507-520](../../src/vault/HuffSwapVault.sol#L507)). README lists what the vault leaves out (no protocol fee, no `skim`/`sync`) under [The vault](../../README.md#the-vault).
 
 ## Pools as storage records
 
-A pool is the struct `Pool` (`reserve0`, `reserve1`, `blockTimestampLast`, one packed slot) plus an `Oracle` struct with the two price accumulators ([HuffSwapVault.sol:41-50](../../src/vault/HuffSwapVault.sol#L41)). Both live in mappings keyed by `poolId` ([HuffSwapVault.sol:68-69](../../src/vault/HuffSwapVault.sol#L68)). `poolId(token0, token1)` is the keccak256 of the two addresses, which the caller passes sorted (`token0 < token1`) ([HuffSwapVault.sol:83-89](../../src/vault/HuffSwapVault.sol#L83)).
+A pool is the struct `Pool` (`reserve0`, `reserve1`, `blockTimestampLast`, one packed slot) plus an `Oracle` struct with the two price accumulators ([HuffSwapVault.sol:42-51](../../src/vault/HuffSwapVault.sol#L42)). Both live in mappings keyed by `poolId` ([HuffSwapVault.sol:69-70](../../src/vault/HuffSwapVault.sol#L69)). `poolId(token0, token1)` is the keccak256 of the two addresses, which the caller passes sorted (`token0 < token1`) ([HuffSwapVault.sol:84-90](../../src/vault/HuffSwapVault.sol#L84)).
 
-There is no `createPair` step. The first liquidity added to a pair creates its pool. `_mintShares` takes the `supply == 0` branch, locks `MINIMUM_LIQUIDITY` on `address(0)` and mints the first shares ([HuffSwapVault.sol:204-215](../../src/vault/HuffSwapVault.sol#L204)). The same branch reverts `PoolIdCollision()` if a `poolId` fits in 160 bits. That check keeps every LP id apart from every token id in the shared ledger (invariant 2 in [template.huff:74-75](../../src/vault/huff/template.huff#L74)).
+There is no `createPair` step. The first liquidity added to a pair creates its pool. `_mintShares` takes the `supply == 0` branch, locks `MINIMUM_LIQUIDITY` on `address(0)` and mints the first shares ([HuffSwapVault.sol:205-216](../../src/vault/HuffSwapVault.sol#L205)). The same branch reverts `PoolIdCollision()` if a `poolId` fits in 160 bits. That check keeps every LP id apart from every token id in the shared ledger (invariant 2 in [template.huff:74-75](../../src/vault/huff/template.huff#L74)).
 
-Every write to a pool goes through `_update` ([HuffSwapVault.sol:483-496](../../src/vault/HuffSwapVault.sol#L483)). It checks the uint112 bounds, accumulates the TWAP when time has passed, writes the packed record and emits `Sync`, as `UniswapV2Pair._update` does.
+Every write to a pool goes through `_update` ([HuffSwapVault.sol:507-520](../../src/vault/HuffSwapVault.sol#L507)). It checks the uint112 bounds, accumulates the TWAP when time has passed, writes the packed record and emits `Sync`, as `UniswapV2Pair._update` does.
 
 The port stores a pool differently: the pool word sits at slot `poolId` itself, and the accumulators and the LP supply in the next three slots ([template.huff:54-61](../../src/vault/huff/template.huff#L54)). README's [Two implementations](../../README.md#two-implementations) section gives the reason (one keccak less per hop) and the cost (the `pools`, `oracles` and `totalSupply` views are exact only for ids that come from `poolId`). [04-layout.md](04-layout.md) covers the layout.
 
@@ -40,7 +40,7 @@ The port stores a pool differently: the pool word sits at slot `poolId` itself, 
 
 `deposit` and `withdraw` move tokens between a wallet and the ledger ([VaultLedger.sol:91-103](../../src/vault/VaultLedger.sol#L91)). They are optional: every action also has a wallet variant. A deposit credits what the vault received, capped at the amount asked for ([VaultLedger.sol:125-137](../../src/vault/VaultLedger.sol#L125)). That makes fee-on-transfer tokens work on the input side. [Token support](../../README.md#token-support) lists which tokens work and which do not.
 
-LP shares never leave the ledger. `removeLiquidity` burns the caller's shares directly ([HuffSwapVault.sol:269-270](../../src/vault/HuffSwapVault.sol#L269)), so there is no LP token to approve and no need for a permit.
+LP shares never leave the ledger. `removeLiquidity` burns the caller's shares directly ([HuffSwapVault.sol:270-271](../../src/vault/HuffSwapVault.sol#L270)), so there is no LP token to approve and no need for a permit.
 
 ## Wallet and internal variants
 
@@ -53,18 +53,19 @@ Each action comes in variants that differ only in where the input comes from and
 | | wallet | internal balance | `swapToInternal` |
 | | internal balance | `to` | `swapFromInternal` |
 | Swap, exact output | the same four, in the same order | | `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal` |
+| Flash swap | wallet, pulled after a callback | `to` | `flashSwapThenPay` |
 | Add liquidity | wallet / internal balance | shares in the ledger | `addLiquidity` / `addLiquidityInternal` |
 | Remove liquidity | shares in the ledger | wallet / internal balance | `removeLiquidity` / `removeLiquidityInternal` |
 
-The variants share one private body each: `_add` with a `fromWallet` flag ([HuffSwapVault.sol:120-147](../../src/vault/HuffSwapVault.sol#L120)), `_remove` ([HuffSwapVault.sol:254-274](../../src/vault/HuffSwapVault.sol#L254)), `_route` for exact input ([HuffSwapVault.sol:329-338](../../src/vault/HuffSwapVault.sol#L329)) and `_routeOut` for exact output ([HuffSwapVault.sol:433-442](../../src/vault/HuffSwapVault.sol#L433)). A variant only picks the first and the last step: a pull from the wallet or a debit of the internal balance, then a token transfer or a credit. Compare `swapInternal` and `swapExactIn` ([HuffSwapVault.sol:277-300](../../src/vault/HuffSwapVault.sol#L277)).
+The variants share one private body each: `_add` with a `fromWallet` flag ([HuffSwapVault.sol:121-148](../../src/vault/HuffSwapVault.sol#L121)), `_remove` ([HuffSwapVault.sol:255-275](../../src/vault/HuffSwapVault.sol#L255)), `_route` for exact input ([HuffSwapVault.sol:330-339](../../src/vault/HuffSwapVault.sol#L330)) and `_routeOut` for exact output ([HuffSwapVault.sol:457-466](../../src/vault/HuffSwapVault.sol#L457)). A variant only picks the first and the last step: a pull from the wallet or a debit of the internal balance, then a token transfer or a credit. Compare `swapInternal` and `swapExactIn` ([HuffSwapVault.sol:278-301](../../src/vault/HuffSwapVault.sol#L278)).
 
-The liquidity functions take the two tokens already sorted and revert `UnsortedTokens()` otherwise ([HuffSwapVault.sol:476-479](../../src/vault/HuffSwapVault.sol#L476)). Router02 sorts on-chain. The vault leaves that to the caller. [Without a router](../../README.md#without-a-router) maps each Router02 function to its vault counterpart.
+The liquidity functions take the two tokens already sorted and revert `UnsortedTokens()` otherwise ([HuffSwapVault.sol:500-503](../../src/vault/HuffSwapVault.sol#L500)). Router02 sorts on-chain. The vault leaves that to the caller. [Without a router](../../README.md#without-a-router) maps each Router02 function to its vault counterpart.
 
 ## Multi-hop swaps: tokens stay in the vault
 
-`_route` loops over the path and calls `_swap` once per pool ([HuffSwapVault.sol:329-366](../../src/vault/HuffSwapVault.sol#L329)). A hop reads the pool record, computes the V2 output, writes the record through `_update` and emits `Swap`. The output of one hop becomes the input of the next as a plain number. No token moves between pools, because the vault holds both sides of every pool. Only the first step (pull or debit) and the last step (transfer or credit) touch a token, and `swapInternal` touches none.
+`_route` loops over the path and calls `_swap` once per pool ([HuffSwapVault.sol:330-367](../../src/vault/HuffSwapVault.sol#L330)). A hop reads the pool record, computes the V2 output, writes the record through `_update` and emits `Swap`. The output of one hop becomes the input of the next as a plain number. No token moves between pools, because the vault holds both sides of every pool. Only the first step (pull or debit) and the last step (transfer or credit) touch a token, and `swapInternal` touches none.
 
-In the port, BALLS has no loops, so the hop loop is the hand-written macro `HOPS` ([template.huff:355](../../src/vault/huff/template.huff#L355)). It calls back into the hop functions of `Swap.balls`. [03-balls-to-huff.md](03-balls-to-huff.md) explains that split.
+In the port, BALLS has no loops, so the hop loop is the hand-written macro `HOPS` ([template.huff:358](../../src/vault/huff/template.huff#L358)). It calls back into the hop functions of `Swap.balls`. [03-balls-to-huff.md](03-balls-to-huff.md) explains that split.
 
 The two diagrams below show a two-hop swap A to B to C. The Uniswap V2 one is simplified. README's gas bench names the router's quotes from `getReserves`, its `transferFrom` and one `swap` per pair. The arrows from each pair to the next token follow Uniswap V2's design, which this repository holds only as build artifacts. The diagram leaves out the pairs' own balance reads.
 
@@ -109,24 +110,30 @@ The vault has no call to a second contract per extra hop and no token transfer b
 
 ## Exact output: last pool first
 
-An exact-output swap fixes `amountOut` and computes the input. Each pool needs to know what the pool after it must receive, so `_routeOut` walks the path from the last pool to the first ([HuffSwapVault.sol:433-442](../../src/vault/HuffSwapVault.sol#L433)). `_swapOut` applies V2's `getAmountIn` formula and writes the pool before moving on ([HuffSwapVault.sol:446-468](../../src/vault/HuffSwapVault.sol#L446)). Two consequences follow:
+An exact-output swap fixes `amountOut` and computes the input. Each pool needs to know what the pool after it must receive, so `_routeOut` walks the path from the last pool to the first ([HuffSwapVault.sol:457-466](../../src/vault/HuffSwapVault.sol#L457)). `_swapOut` applies V2's `getAmountIn` formula and writes the pool before moving on ([HuffSwapVault.sol:470-492](../../src/vault/HuffSwapVault.sol#L470)). Two consequences follow:
 
 - Each hop quotes on the pool as the hop after it left it. A path that visits the same pool twice therefore stays consistent. README notes that Router02 quotes every hop on the reserves it starts from.
 - `Sync` and `Swap` logs come out in reverse path order.
 
-`amountInMax` is checked once, after all hops (`ExcessiveInputAmount()`, [HuffSwapVault.sol:441](../../src/vault/HuffSwapVault.sol#L441)). The port's loop is `HOPS_OUT` ([template.huff:405](../../src/vault/huff/template.huff#L405)), with its callbacks in `SwapOut.balls`.
+`amountInMax` is checked once, after all hops (`ExcessiveInputAmount()`, [HuffSwapVault.sol:465](../../src/vault/HuffSwapVault.sol#L465)). The port's loop is `HOPS_OUT` ([template.huff:408](../../src/vault/huff/template.huff#L408)), with its callbacks in `SwapOut.balls`.
+
+## Flash swap: the output before the payment
+
+`flashSwapThenPay` is `swapExactOut` with its two token steps in the other order and a callback between them ([HuffSwapVault.sol:439-453](../../src/vault/HuffSwapVault.sol#L439)). It runs the same `_routeOut`, sends `amountOut` of the last token to `to`, calls `huffSwapFlashCallback(amountIn, data)` on `msg.sender` ([IHuffSwapFlashCallee.sol](../../src/interfaces/IHuffSwapFlashCallee.sol)), and then pulls exactly `amountIn` of `path[0]` from `msg.sender` with the same `_pullExact`. The caller can spend the output inside the callback, on a liquidation or an arbitrage, and pay the input from what that brought in, with no capital of its own and no outside lender. [ExampleFlashLiquidator.sol](../../src/examples/ExampleFlashLiquidator.sol) shows a liquidation; it is example code, not audited.
+
+Payment is the pull alone: tokens the callee sends straight to the vault do not count, and belong to nobody, like any token sent to the vault. The lock is held across the callback (see [Late payment](#late-payment-in-exact-output-wallet-swaps) below). In the port the function is `FLASH_SWAP_THEN_PAY` ([SwapOut.balls:329](../../src/vault/huff/SwapOut.balls#L329)); it writes the callback's calldata into memory just before the call ([04-layout.md](04-layout.md#memory-rules)).
 
 ## ETH: `depositETH` only
 
-`depositETH` is the only payable function ([HuffSwapVault.sol:71-80](../../src/vault/HuffSwapVault.sol#L71)). It wraps `msg.value` into WETH and credits it to the caller's internal balance. WETH is trusted: the credit is `msg.value`, with no balance measurement. Nothing in the vault sends ETH, and there is no `receive`. To get ETH out, a user withdraws WETH and unwraps it.
+`depositETH` is the only payable function ([HuffSwapVault.sol:72-81](../../src/vault/HuffSwapVault.sol#L72)). It wraps `msg.value` into WETH and credits it to the caller's internal balance. WETH is trusted: the credit is `msg.value`, with no balance measurement. Nothing in the vault sends ETH, and there is no `receive`. To get ETH out, a user withdraws WETH and unwraps it.
 
-This keeps ETH out of every other code path. In the Solidity vault, WETH is a constructor argument ([HuffSwapVault.sol:55-59](../../src/vault/HuffSwapVault.sol#L55)). In the port it is a build-time constant ([template.huff:116-118](../../src/vault/huff/template.huff#L116)). Every other dispatch target of the port folds `callvalue` into its selector re-check (`SEL_NONPAYABLE`, [Vault.huff:72-73](../../src/Vault.huff#L72)). README's [Without a router](../../README.md#without-a-router) shows how Router02's ETH functions map to two calls.
+This keeps ETH out of every other code path. In the Solidity vault, WETH is a constructor argument ([HuffSwapVault.sol:56-60](../../src/vault/HuffSwapVault.sol#L56)). In the port it is a build-time constant ([template.huff:118-120](../../src/vault/huff/template.huff#L118)). Every other dispatch target of the port folds `callvalue` into its selector re-check (`SEL_NONPAYABLE`, [Vault.huff:74-75](../../src/Vault.huff#L74)). README's [Without a router](../../README.md#without-a-router) shows how Router02's ETH functions map to two calls.
 
 ## Events: a deliberate deviation from ERC-6909
 
-`_credit` and `_debit` emit nothing ([VaultLedger.sol:110-122](../../src/vault/VaultLedger.sol#L110)). Each caller decides which log to emit. The vault emits the ERC-6909 `Transfer` for `deposit`, `depositETH`, `withdraw`, `transfer`, `transferFrom`, LP share mints and burns, and the unpaired rest a wallet `addLiquidity` credits. A balance move between a user and a pool (add, remove, swap) is carried by `Mint`, `Burn` and `Swap` instead. For example, `removeLiquidityInternal` credits both tokens with no `Transfer` ([HuffSwapVault.sol:249-250](../../src/vault/HuffSwapVault.sol#L249)), while the share burn inside `_remove` emits one ([HuffSwapVault.sol:271](../../src/vault/HuffSwapVault.sol#L271)).
+`_credit` and `_debit` emit nothing ([VaultLedger.sol:110-122](../../src/vault/VaultLedger.sol#L110)). Each caller decides which log to emit. The vault emits the ERC-6909 `Transfer` for `deposit`, `depositETH`, `withdraw`, `transfer`, `transferFrom`, LP share mints and burns, and the unpaired rest a wallet `addLiquidity` credits. A balance move between a user and a pool (add, remove, swap) is carried by `Mint`, `Burn` and `Swap` instead. For example, `removeLiquidityInternal` credits both tokens with no `Transfer` ([HuffSwapVault.sol:250-251](../../src/vault/HuffSwapVault.sol#L250)), while the share burn inside `_remove` emits one ([HuffSwapVault.sol:272](../../src/vault/HuffSwapVault.sol#L272)).
 
-ERC-6909 requires a `Transfer` whenever a balance is created or destroyed. README calls the departure a deliberate trade of the standard's logs for gas and counts the logs saved per function under [The vault](../../README.md#the-vault). Two consequences for an indexer follow from the event definitions ([HuffSwapVault.sol:29-39](../../src/vault/HuffSwapVault.sol#L29)):
+ERC-6909 requires a `Transfer` whenever a balance is created or destroyed. README calls the departure a deliberate trade of the standard's logs for gas and counts the logs saved per function under [The vault](../../README.md#the-vault). Two consequences for an indexer follow from the event definitions ([HuffSwapVault.sol:30-40](../../src/vault/HuffSwapVault.sol#L30)):
 
 - To track internal balances, it must read `Mint`, `Burn` and `Swap` as well as `Transfer`.
 - The pool events carry a `poolId`, not the token addresses. The indexer maps a `poolId` to its tokens by computing `poolId(token0, token1)` for the tokens it knows, or from the call's input.
@@ -153,19 +160,21 @@ An exact-input wallet swap differs: it pulls its input between the path checks a
 
 ### Four lock-free ledger functions
 
-`transfer`, `transferFrom`, `approve` and `setOperator` take no lock ([VaultLedger.sol:48-85](../../src/vault/VaultLedger.sol#L48)). They make no external call and touch neither pools nor `totalSupply`, so, in the words of the code comment, running one inside a token hook of a locked call is harmless. `_add` uses that: it reads the pool's supply once, before the token calls ([HuffSwapVault.sol:132-134](../../src/vault/HuffSwapVault.sol#L132)).
+`transfer`, `transferFrom`, `approve` and `setOperator` take no lock ([VaultLedger.sol:48-85](../../src/vault/VaultLedger.sol#L48)). They make no external call and touch neither pools nor `totalSupply`, so, in the words of the code comment, running one inside a token hook of a locked call is harmless. `_add` uses that: it reads the pool's supply once, before the token calls ([HuffSwapVault.sol:133-135](../../src/vault/HuffSwapVault.sol#L133)).
 
 ### Pool functions with no external call keep the check
 
-`addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal` and `swapExactOutInternal` call no token, yet they still revert inside a locked call. README gives the reason: run from a token hook during a wallet `addLiquidity`'s pull, one of them would change the reserves that call has already read. The port checks the lock for these four without holding it (`CHECK_UNLOCKED`, [template.huff:245](../../src/vault/huff/template.huff#L245)). It still writes the transient slot, so a static call halts where the reference halts.
+`addLiquidityInternal`, `removeLiquidityInternal`, `swapInternal` and `swapExactOutInternal` call no token, yet they still revert inside a locked call. README gives the reason: run from a token hook during a wallet `addLiquidity`'s pull, one of them would change the reserves that call has already read. The port checks the lock for these four without holding it (`CHECK_UNLOCKED`, [template.huff:248](../../src/vault/huff/template.huff#L248)). It still writes the transient slot, so a static call halts where the reference halts.
 
 ### Deadline before the lock
 
-The `ensure` modifier is listed before `nonReentrant` ([HuffSwapVault.sol:61-66](../../src/vault/HuffSwapVault.sol#L61)). An expired call reverts `Expired()` before the lock is read, even inside a locked call or a static call.
+The `ensure` modifier is listed before `nonReentrant` ([HuffSwapVault.sol:62-67](../../src/vault/HuffSwapVault.sol#L62)). An expired call reverts `Expired()` before the lock is read, even inside a locked call or a static call.
 
 ### Late payment in exact-output wallet swaps
 
-`swapExactIn` pulls its input before the hops ([HuffSwapVault.sol:298](../../src/vault/HuffSwapVault.sol#L298)). `swapExactOut` cannot, because the input is only known after the hops. It writes the pools, then pulls exactly `amountIn`, then sends `amountOut` ([HuffSwapVault.sol:381-383](../../src/vault/HuffSwapVault.sol#L381)). `_pullExact` reverts unless exactly `amountIn` arrived ([HuffSwapVault.sol:472-474](../../src/vault/HuffSwapVault.sol#L472)), so a short or long delivery reverts and the pool writes are undone with it. During the pull the lock is held, so a token hook can reach only the four ledger functions. Those can move the caller's ledger balances. So the exact-output swaps read no balance or pool value before a token call and reuse it after: in the port, `_DEBIT` and `_CREDIT` read their slot afresh ([SwapOut.balls:66-69](../../src/vault/huff/SwapOut.balls#L66)), as `_debit` and `_credit` do in the reference ([VaultLedger.sol:111-122](../../src/vault/VaultLedger.sol#L111)). README states that the vault stays solvent under such a hook. The invariant suite `VaultEquivalence` tests this with a hook token that calls back into the vault while the vault moves it (see [Testing](../../README.md#testing)). It is tested, not proven.
+`swapExactIn` pulls its input before the hops ([HuffSwapVault.sol:299](../../src/vault/HuffSwapVault.sol#L299)). `swapExactOut` cannot, because the input is only known after the hops. It writes the pools, then pulls exactly `amountIn`, then sends `amountOut` ([HuffSwapVault.sol:382-384](../../src/vault/HuffSwapVault.sol#L382)). `_pullExact` reverts unless exactly `amountIn` arrived ([HuffSwapVault.sol:496-498](../../src/vault/HuffSwapVault.sol#L496)), so a short or long delivery reverts and the pool writes are undone with it. During the pull the lock is held, so a token hook can reach only the four ledger functions. Those can move the caller's ledger balances. So the exact-output swaps read no balance or pool value before a token call and reuse it after: in the port, `_DEBIT` and `_CREDIT` read their slot afresh ([SwapOut.balls:80-83](../../src/vault/huff/SwapOut.balls#L80)), as `_debit` and `_credit` do in the reference ([VaultLedger.sol:111-122](../../src/vault/VaultLedger.sol#L111)). README states that the vault stays solvent under such a hook. The invariant suite `VaultEquivalence` tests this with a hook token that calls back into the vault while the vault moves it (see [Testing](../../README.md#testing)). It is tested, not proven.
+
+`flashSwapThenPay` pulls the same way, after its callback has run arbitrary code ([HuffSwapVault.sol:450-452](../../src/vault/HuffSwapVault.sol#L450)). The lock is still held during the callback, so the callee too can reach only the four ledger functions and the views, and `_pullExact` reads the vault's balance right before and right after its own `transferFrom`. The same invariant suite drives it from a contract actor whose callback follows a random script.
 
 ## Who benefits
 
@@ -174,8 +183,9 @@ What the code and README's measurements support:
 - Aggregators and bots call the vault directly, with no router in between ([Without a router](../../README.md#without-a-router)). A multi-hop path costs less per extra hop than on V2 core, because the tokens stay in the vault between pools (figures above).
 - Traders who keep funds in the vault, such as arbitrage bots (README's example), can swap between internal balances. `swapInternal` makes no token call at all. README's "In detail" notes under the gas table state when the `deposit` and `withdraw` pay for themselves.
 - Liquidity providers get the same V2 pool math and fee, with no protocol fee. Their shares stay in the ledger, so removing liquidity needs no approval or permit. README's "In short" notes under the [Against Uniswap V2](../../README.md#against-uniswap-v2) table state that liquidity from the wallet costs 22.1% to 33.6% less than through Router02.
+- Liquidators and arbitrageurs without capital can start from the vault with `flashSwapThenPay`. README's [Flash swap against a loan](../../README.md#flash-swap-against-a-loan) rows put it 16,252 to 16,823 gas below the same trade made with a zero-fee loan and `swapExactOut` (default build, the loan net of its refund). The lender there is a minimal stub, a lower bound on what an outside lender costs, and the flash row's callback is empty: a callee that approves inside it pays for that on top.
 
-The figures come from one bench under the conditions README describes. They come from one bench under the conditions README describes.
+The figures come from one bench under the conditions README describes.
 
 ## Where to read next
 

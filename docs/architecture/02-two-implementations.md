@@ -20,15 +20,15 @@ The header of [template.huff:2-7](../../src/vault/huff/template.huff#L2) states 
 - **Return data:** the same bytes.
 - **Events:** the same topics and data, in the same order.
 - **Revert data:** the same custom errors, the same `Panic(0x11)`, and empty data wherever Solidity reverts without a reason (an unknown selector, ETH sent to a nonpayable function, calldata the ABI decoder rejects).
-- **Which check fails first.** When several checks would fail, the revert data comes from the first one, so the port runs its checks in the reference's order. The order for the exact-input swaps is written out in [Swap.balls:50](../../src/vault/huff/Swap.balls#L50): the ABI decoder's empty revert, then `Expired()` (the `ensure` modifier, [HuffSwapVault.sol:63](../../src/vault/HuffSwapVault.sol#L63)), then `Reentrancy()` (the `nonReentrant` modifier, [VaultLedger.sol:32](../../src/vault/VaultLedger.sol#L32)), then `InvalidPath()`, and so on down to the output transfer.
-- **Exceptional halts.** The reference's `nonReentrant` writes transient storage right after reading it, and a `TSTORE` inside a static call halts. The port's pool functions that make no external call use `CHECK_UNLOCKED` ([template.huff:245](../../src/vault/huff/template.huff#L245)), which also writes transient storage, so a static call halts at the same point.
-- **Call value.** Only `depositETH` is payable. The dispatcher folds `callvalue` into each target's selector re-check ([Vault.huff:72](../../src/Vault.huff#L72)), except for `depositETH` ([Vault.huff:134](../../src/Vault.huff#L134)).
+- **Which check fails first.** When several checks would fail, the revert data comes from the first one, so the port runs its checks in the reference's order. The order for the exact-input swaps is written out in [Swap.balls:50](../../src/vault/huff/Swap.balls#L50): the ABI decoder's empty revert, then `Expired()` (the `ensure` modifier, [HuffSwapVault.sol:64](../../src/vault/HuffSwapVault.sol#L64)), then `Reentrancy()` (the `nonReentrant` modifier, [VaultLedger.sol:32](../../src/vault/VaultLedger.sol#L32)), then `InvalidPath()`, and so on down to the output transfer.
+- **Exceptional halts.** The reference's `nonReentrant` writes transient storage right after reading it, and a `TSTORE` inside a static call halts. The port's pool functions that make no external call use `CHECK_UNLOCKED` ([template.huff:248](../../src/vault/huff/template.huff#L248)), which also writes transient storage, so a static call halts at the same point.
+- **Call value.** Only `depositETH` is payable. The dispatcher folds `callvalue` into each target's selector re-check ([Vault.huff:74](../../src/Vault.huff#L74)), except for `depositETH` ([Vault.huff:136](../../src/Vault.huff#L136)).
 
-Two differences are internal and invisible from outside. The storage layouts differ, and the WETH address is a constructor argument (an immutable) in the reference ([HuffSwapVault.sol:57](../../src/vault/HuffSwapVault.sol#L57)) but a build-time constant in the port. The tests place a WETH at the port's address and hand that same address to the reference, so both wrap into the same token.
+Two differences are internal and invisible from outside. The storage layouts differ, and the WETH address is a constructor argument (an immutable) in the reference ([HuffSwapVault.sol:58](../../src/vault/HuffSwapVault.sol#L58)) but a build-time constant in the port. The tests place a WETH at the port's address and hand that same address to the reference, so both wrap into the same token.
 
 ### The one accepted deviation
 
-`pools(id)`, `oracles(id)` and `totalSupply(id)` in the port read raw slots: `id`, `id + 1`, `id + 2` and `id + 3` ([template.huff:65](../../src/vault/huff/template.huff#L65), [Views.balls:22](../../src/vault/huff/Views.balls#L22)). The reference reads Solidity mappings ([HuffSwapVault.sol:68](../../src/vault/HuffSwapVault.sol#L68)). For an id that comes from `poolId(a, b)`, both return the same value, whether the pool exists or not. For any other id, the port can return a word of another kind (someone's balance, for example) where the reference returns 0. No function that writes takes a caller-supplied id as a raw slot. The README states the rule for integrators under "Storage layout" in [Two implementations](../../README.md#two-implementations); [04-layout.md](04-layout.md) explains the layout.
+`pools(id)`, `oracles(id)` and `totalSupply(id)` in the port read raw slots: `id`, `id + 1`, `id + 2` and `id + 3` ([template.huff:65](../../src/vault/huff/template.huff#L65), [Views.balls:22](../../src/vault/huff/Views.balls#L22)). The reference reads Solidity mappings ([HuffSwapVault.sol:69](../../src/vault/HuffSwapVault.sol#L69)). For an id that comes from `poolId(a, b)`, both return the same value, whether the pool exists or not. For any other id, the port can return a word of another kind (someone's balance, for example) where the reference returns 0. No function that writes takes a caller-supplied id as a raw slot. The README states the rule for integrators under "Storage layout" in [Two implementations](../../README.md#two-implementations); [04-layout.md](04-layout.md) explains the layout.
 
 The equivalence invariant compares these views on token and pool ids only, and the halmos harness leaves crafted ids out of its claim ([harness README](../../test/halmos/equiv/README.md#assumptions-and-limits)).
 
@@ -41,7 +41,7 @@ flowchart TB
     UNI["UniswapV2Pair<br/>official npm build artifact"]
 
     subgraph L1["1. Shared suites (_deployVault seam)"]
-        S1["Ledger, Liquidity, Swap, gas bench<br/>run once per implementation"]
+        S1["Ledger, Liquidity, Swap, flash swap, gas bench<br/>run once per implementation"]
     end
     subgraph L2["2. Same call, both vaults (_same / _sameValue)"]
         S2["test/vault/Huff*.t.sol<br/>success, return/revert bytes, vault logs"]
@@ -75,11 +75,12 @@ Layers 1 to 4 run in `forge test`, in CI ([test.yml](../../.github/workflows/tes
 
 Each base suite deploys its vault through a virtual function that returns the Solidity contract:
 
-- [Ledger.t.sol:49](../../test/vault/Ledger.t.sol#L49), [Liquidity.t.sol:35](../../test/vault/Liquidity.t.sol#L35), [Swap.t.sol:36](../../test/vault/Swap.t.sol#L36)
-- the gas bench, [Vault.gas.t.sol:311](../../test/vault/Vault.gas.t.sol#L311)
+- [Ledger.t.sol:49](../../test/vault/Ledger.t.sol#L49), [Liquidity.t.sol:35](../../test/vault/Liquidity.t.sol#L35), [Swap.t.sol:36](../../test/vault/Swap.t.sol#L36), [FlashSwap.t.sol:40](../../test/vault/FlashSwap.t.sol#L40)
+- the example flash liquidator's test, [ExampleFlashLiquidator.t.sol:39](../../test/examples/ExampleFlashLiquidator.t.sol#L39)
+- the gas bench, [Vault.gas.t.sol:373](../../test/vault/Vault.gas.t.sol#L373)
 - the differential test, [VaultDifferential.t.sol:400](../../test/invariant/VaultDifferential.t.sol#L400)
 
-A `*Huff` subclass overrides it with `deployVault(vm)` ([Deploy.sol:7](../../test/Deploy.sol#L7)), which compiles [src/Vault.huff](../../src/Vault.huff) with `hnc -e cancun --bytecode` through `ffi` and deploys the result. The subclasses are [LedgerTestHuff](../../test/vault/HuffVault.t.sol#L162), [LiquidityTestHuff](../../test/vault/HuffLiquidity.t.sol#L14), [SwapTestHuff](../../test/vault/HuffSwap.t.sol#L16), [VaultDifferentialTestHuff](../../test/vault/HuffSwap.t.sol#L23) and [VaultGasTestHuff](../../test/vault/HuffSwap.t.sol#L30). The Huff vault's ABI is the reference's, so the subclass casts the address to `HuffSwapVault` and every assertion of the base suite applies unchanged.
+A `*Huff` subclass overrides it with `deployVault(vm)` ([Deploy.sol:7](../../test/Deploy.sol#L7)), which compiles [src/Vault.huff](../../src/Vault.huff) with `hnc -e cancun --bytecode` through `ffi` and deploys the result. The subclasses are [LedgerTestHuff](../../test/vault/HuffVault.t.sol#L162), [LiquidityTestHuff](../../test/vault/HuffLiquidity.t.sol#L14), [SwapTestHuff](../../test/vault/HuffSwap.t.sol#L16), [VaultDifferentialTestHuff](../../test/vault/HuffSwap.t.sol#L23), [VaultGasTestHuff](../../test/vault/HuffSwap.t.sol#L30), [FlashSwapTestHuff](../../test/vault/FlashSwap.t.sol#L554) and [ExampleFlashLiquidatorTestHuff](../../test/examples/ExampleFlashLiquidator.t.sol#L138). The Huff vault's ABI is the reference's, so the subclass casts the address to `HuffSwapVault` and every assertion of the base suite applies unchanged.
 
 The seam means a test added to a base suite runs on both implementations with no extra code. The tests compile the Huff source on every run, so they always check the current source, not a stale build.
 
@@ -100,34 +101,37 @@ The suites built on it target the cases where a byte-for-byte rule is easiest to
 
 | File | What it sends to both vaults |
 |---|---|
-| [HuffDispatch.t.sol](../../test/vault/HuffDispatch.t.sol) | every selector, short and over-long calldata; [`testFuzz_unknownSelectorRevertsEmpty`](../../test/vault/HuffDispatch.t.sol#L63) fuzzes random arguments under random unknown selectors |
-| [HuffCallvalue.t.sol](../../test/vault/HuffCallvalue.t.sol#L15) | ETH with each of the 28 nonpayable selectors (the 27 nonpayable table targets plus `swapInternal`), and `depositETH` |
-| [HuffStatic.t.sol](../../test/vault/HuffStatic.t.sol#L36) | a static call into the vault from inside its own pull |
+| [HuffDispatch.t.sol](../../test/vault/HuffDispatch.t.sol) | every selector, short and over-long calldata; [`testFuzz_unknownSelectorRevertsEmpty`](../../test/vault/HuffDispatch.t.sol#L71) fuzzes random arguments under random unknown selectors |
+| [HuffCallvalue.t.sol](../../test/vault/HuffCallvalue.t.sol#L18) | ETH with each of the 29 nonpayable selectors (the 28 nonpayable table targets plus `swapInternal`), and `depositETH` |
+| [HuffStatic.t.sol](../../test/vault/HuffStatic.t.sol#L40) | a static call into the vault from inside its own pull |
 | [HuffPanic.t.sol](../../test/vault/HuffPanic.t.sol#L11) | token balances that drive checked arithmetic to `Panic(0x11)` |
-| [HuffReentrancy.t.sol](../../test/vault/HuffReentrancy.t.sol#L17) | re-entry from a token hook during a pull and during a push |
-| [HuffLock.t.sol](../../test/vault/HuffLock.t.sol#L29) | each function twice in one transaction, so a lock left set shows up |
+| [HuffReentrancy.t.sol](../../test/vault/HuffReentrancy.t.sol#L43) | re-entry from a token hook during a pull and during a push, and from a flash swap's callback |
+| [HuffLock.t.sol](../../test/vault/HuffLock.t.sol#L35) | each function twice in one transaction, so a lock left set shows up |
 | [HuffVault.t.sol](../../test/vault/HuffVault.t.sol), [HuffLiquidity.t.sol](../../test/vault/HuffLiquidity.t.sol#L22), [HuffSwap.t.sol](../../test/vault/HuffSwap.t.sol#L136), [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L22), [HuffDepositETH.t.sol](../../test/vault/HuffDepositETH.t.sol#L23) | ledger, liquidity, the eight swaps, `depositETH` and `WETH()`, including dirty addresses and fee-on-transfer tokens |
+| [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L75) | `flashSwapThenPay`: malformed `bytes data`, dirty padding, call value, static calls, a dirty `to`, the callback's calldata byte for byte, the state the callback sees, the callee's revert data, callers with no code and payment failures |
 
-Agreement alone can hide a gap: two vaults that fail the same way early never reach the code behind that failure. [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L19) therefore also asserts the outcome each call should have.
+Agreement alone can hide a gap: two vaults that fail the same way early never reach the code behind that failure. [HuffSwapOut.t.sol](../../test/vault/HuffSwapOut.t.sol#L19) therefore also asserts the outcome each call should have, and so does [HuffFlashSwap.t.sol](../../test/vault/HuffFlashSwap.t.sol#L72).
 
 ### 3. Stateful fuzz of both vaults: `VaultEquivalenceInvariant`
 
-Layer 2 checks chosen states. [test/invariant/VaultEquivalence.t.sol](../../test/invariant/VaultEquivalence.t.sol) checks random sequences. Its handler, [`EquivalenceHandler`](../../test/invariant/VaultEquivalence.t.sol#L18), applies each random action to both vaults through [`_bothValue`](../../test/invariant/VaultEquivalence.t.sol#L141), which compares success, return or revert bytes and vault logs, and records the first difference. The actions are the ledger functions, `depositETH`, the four liquidity functions and all eight swaps. Deadlines, amounts, receivers and paths are drawn to hit reverts as well as successes.
+Layer 2 checks chosen states. [test/invariant/VaultEquivalence.t.sol](../../test/invariant/VaultEquivalence.t.sol) checks random sequences. Its handler, [`EquivalenceHandler`](../../test/invariant/VaultEquivalence.t.sol#L19), applies each random action to both vaults through [`_bothValue`](../../test/invariant/VaultEquivalence.t.sol#L151), which compares success, return or revert bytes and vault logs, and records the first difference. The actions are the ledger functions, `depositETH`, the four liquidity functions, all eight swaps and `flashSwapThenPay`. Deadlines, amounts, receivers and paths are drawn to hit reverts as well as successes.
 
 The two vaults share four tokens, with pools for every pair:
 
-- a hook token ([`HookToken`](../../test/vault/mocks.sol#L189));
+- a hook token ([`HookToken`](../../test/vault/mocks.sol#L197));
 - a plain `MockERC20`;
 - WETH, so `depositETH` feeds the same ledger and pools as any token;
-- a fee-on-transfer token ([`FeeOnTransferToken`](../../test/vault/mocks.sol#L17)), which burns 1% of every `transferFrom`.
+- a fee-on-transfer token ([`FeeOnTransferToken`](../../test/vault/mocks.sol#L20)), which burns 1% of every `transferFrom`.
 
-The hook token tests the reentrancy rules under random state. [`setHook`](../../test/invariant/HookScript.sol#L52) draws a script. While the hook is armed, each time a vault moves the token, the token first calls back into that vault. The callback is one of the four lock-free ledger functions (`transfer`, `transferFrom`, `approve`, `setOperator`), which must give the same result in both vaults, or a function that keeps the lock, which must revert `Reentrancy()`. The handler arms the token once, before both calls, so both vaults receive the same callback bytes. The callbacks reach the exact-output swaps from a wallet too, which pull their input after they have written the pools ([README: The vault](../../README.md#the-vault), "Reentrancy").
+The hook token tests the reentrancy rules under random state. [`setHook`](../../test/invariant/HookScript.sol#L52) draws a script. While the hook is armed, each time a vault moves the token, the token first calls back into that vault. The callback is one of the four lock-free ledger functions (`transfer`, `transferFrom`, `approve`, `setOperator`), which must give the same result in both vaults, or a function that keeps the lock (`flashSwapThenPay` among them, [HookScript.sol:156](../../test/invariant/HookScript.sol#L156)), which must revert `Reentrancy()`. The handler arms the token once, before both calls, so both vaults receive the same callback bytes. The callbacks reach the exact-output swaps from a wallet too, which pull their input after they have written the pools ([README: The vault](../../README.md#the-vault), "Reentrancy").
+
+`flashSwapThenPay` is sent from a contract actor, [`FlashCallee`](../../test/vault/mocks.sol#L251), one for both vaults, because the vault names the caller in its logs and its ledger. The [handler](../../test/invariant/VaultEquivalence.t.sol#L529) arms it once, before both calls, with one script for its callback: pay by approval, underpay, pay by transfer alone, transfer and approve (the second payment is counted as a donation), call a function that keeps the lock and pass its revert on, call the four ledger functions, or revert with custom data, a string, empty data or a panic.
 
 After every call, three invariants run:
 
-- [`invariant_everyActionAgrees`](../../test/invariant/VaultEquivalence.t.sol#L641): no action differed.
-- [`invariant_everyViewAgrees`](../../test/invariant/VaultEquivalence.t.sol#L651): balances, allowances, operators, supplies, pools and oracles are equal for every actor, the hook token, `address(0)`, and every token and pool id.
-- [`invariant_bothVaultsExactlySolvent`](../../test/invariant/VaultEquivalence.t.sol#L694): each vault holds exactly its internal balances plus its reserves plus what was donated to it.
+- [`invariant_everyActionAgrees`](../../test/invariant/VaultEquivalence.t.sol#L748): no action differed.
+- [`invariant_everyViewAgrees`](../../test/invariant/VaultEquivalence.t.sol#L758): balances, allowances, operators, supplies, pools and oracles are equal for every actor, the hook token, the flash actor and the peer of its ledger calls, `address(0)`, and every token and pool id.
+- [`invariant_bothVaultsExactlySolvent`](../../test/invariant/VaultEquivalence.t.sol#L801): each vault holds exactly its internal balances plus its reserves plus what was donated to it.
 
 The default size, from [README: Testing](../../README.md#testing), is 32 runs of 100 calls, 3,200 calls.
 
@@ -135,7 +139,7 @@ The default size, from [README: Testing](../../README.md#testing), is 32 runs of
 
 Equivalence between the two vaults says nothing about whether both are right. [test/invariant/VaultDifferential.t.sol](../../test/invariant/VaultDifferential.t.sol) checks one vault pool against the official Uniswap V2 pair. The handler deploys `UniswapV2Pair` from the npm build artifact in [test/artifacts/](../../test/artifacts/NOTICE) ([VaultDifferential.t.sol:50](../../test/invariant/VaultDifferential.t.sol#L50)), behind a factory stub with no `feeTo` ([VaultDifferential.t.sol:10](../../test/invariant/VaultDifferential.t.sol#L10)), so no protocol-fee shares make the share counts differ. The handler plays the router for the pair and computes the optimal liquidity amounts itself, so the vault's own choice of amounts is checked too.
 
-It drives liquidity changes, the eight swaps, deposits, withdrawals, transfers, donations and time jumps. After every call it checks:
+It drives liquidity changes, the eight swaps (not `flashSwapThenPay`, whose hops are the exact-output ones), deposits, withdrawals, transfers, donations and time jumps. After every call it checks:
 
 - [`invariant_parity`](../../test/invariant/VaultDifferential.t.sol#L436): the same success, reserves, timestamp, supply, TWAP accumulators and locked minimum liquidity;
 - [`invariant_solvency`](../../test/invariant/VaultDifferential.t.sol#L445): the vault holds what it owes, plus donations;
@@ -153,10 +157,11 @@ The `deep` profile (`FOUNDRY_PROFILE=deep forge test`) runs each fuzz test 20,00
 - `transfer`, `transferFrom`, `approve` and `setOperator` succeeded 33,380 times. All 9,021 calls to a function that keeps the lock reverted `Reentrancy()`.
 - In 2,384 of those callbacks the hook moved the caller's balance of the id the outer call was moving.
 - The log of the run is not published.
+- That run predates `flashSwapThenPay`: the `deep` campaign has not yet run with the flash actor, which so far has run only at the default size (32 runs of 100 calls).
 
 ### 5. The pinned bytecode and the halmos harness
 
-halmos does not compile Huff. The harness therefore checks a pinned copy of the initcode, [VaultBytecode.sol](../../test/halmos/equiv/VaultBytecode.sol), written by [gen-bytecode.sh](../../test/halmos/equiv/gen-bytecode.sh). The file records the source commit it was built from ([VaultBytecode.sol:6](../../test/halmos/equiv/VaultBytecode.sol#L6)). [`test_pinnedInitcodeMatchesHuffSource`](../../test/halmos/equiv/VaultBytecode.t.sol#L11) is an ordinary forge test: it compiles `src/Vault.huff` and fails as soon as the result differs from the pinned copy. Any change to the Huff bytecode breaks `forge test` until the copy is regenerated. Per [README: Formal verification](../../README.md#formal-verification), the pinned initcode is 17,764 bytes: the 17,754-byte runtime plus a 10-byte constructor.
+halmos does not compile Huff. The harness therefore checks a pinned copy of the initcode, [VaultBytecode.sol](../../test/halmos/equiv/VaultBytecode.sol), written by [gen-bytecode.sh](../../test/halmos/equiv/gen-bytecode.sh). The file records the source commit it was built from ([VaultBytecode.sol:6](../../test/halmos/equiv/VaultBytecode.sol#L6)). [`test_pinnedInitcodeMatchesHuffSource`](../../test/halmos/equiv/VaultBytecode.t.sol#L11) is an ordinary forge test: it compiles `src/Vault.huff` and fails as soon as the result differs from the pinned copy. Any change to the Huff bytecode breaks `forge test` until the copy is regenerated. Per [README: Formal verification](../../README.md#formal-verification), the pinned initcode is 19,182 bytes: the 19,172-byte runtime plus a 10-byte constructor.
 
 The harness ([test/halmos/equiv/README.md](../../test/halmos/equiv/README.md#the-claim)) is built as a relational inductive step. Each `check_` function starts from a symbolic state in which both vaults hold the same abstract state over a fixed universe of addresses, ids and pools, and in which the invariants the Huff code relies on hold. It sends the same call to both vaults ([`_equivValue`](../../test/halmos/equiv/VaultEquivBase.sol#L344)) and asserts the same success flag, the same return or revert bytes, the same token movements, and the same state again afterwards. Once every function's check passes, induction from the empty vault would cover every call sequence over that universe.
 
@@ -178,8 +183,8 @@ From [README: Formal verification](../../README.md#formal-verification), [README
 
 - Neither implementation has been audited. The checks so far are the tests in this repository.
 - No halmos check has been run on the pinned initcode.
-- Six functions have no check. `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH` and `WETH()` have no `check_` function, although the pinned bytecode includes them. So even a clean run would not close the induction over this bytecode. The tests cover these six.
-- The dispatch checks are out of date. [dispatch.t.sol](../../test/halmos/equiv/dispatch.t.sol) hard-codes the earlier dispatcher (23 functions, a 32-entry table). Those checks fail on this bytecode until they are rewritten for the 64-entry table and 29 functions.
+- Seven functions have no check. `swapExactOut`, `swapExactOutInternal`, `swapExactOutToInternal`, `swapExactOutFromInternal`, `depositETH`, `WETH()` and `flashSwapThenPay` have no `check_` function, although the pinned bytecode includes them. So even a clean run would not close the induction over this bytecode. The tests cover these seven.
+- The dispatch checks are out of date. [dispatch.t.sol](../../test/halmos/equiv/dispatch.t.sol) hard-codes the earlier dispatcher (23 functions, a 32-entry table). Those checks fail on this bytecode until they are rewritten for the 64-entry table and 30 functions.
 - An open counterexample. The wider, earlier form of `check_equiv_views_longCalldata` produced a counterexample that has not been adjudicated. The narrower form in the repository passed on the older bytecode; that pass does not explain the earlier result.
 - Limits of the claim, even once it runs. It covers callers, addresses and ids from a fixed universe. Tokens in the harness do not re-enter the vault; reentrancy is left to [HuffReentrancy.t.sol](../../test/vault/HuffReentrancy.t.sol) and the hook token of layer 3. Gas is not modelled, so out-of-gas behaviour is not compared. Logs are not compared. `AddInternalLemmas` is covered only while it stays a copy of the fuzzed `AddWalletLemmas`.
 - Crafted ids. `pools`, `oracles` and `totalSupply` for ids that do not come from `poolId(a, b)` differ by design. That is the accepted deviation above.

@@ -52,7 +52,7 @@ README.md sums up the first table this way (default build, Uniswap V2 net of its
 
 ### No token transfer between hops
 
-In Uniswap V2 each pool is its own contract and holds its own tokens. A multi-hop swap moves the intermediate token from one pair to the next, and calls each pair. In the vault every pool is a storage record in the same contract, and the tokens of all pools sit in the same balance. The hop loop, `_route` ([HuffSwapVault.sol:329-338](../../src/vault/HuffSwapVault.sol#L329-L338)), calls the private `_swap` once per hop. `_swap` reads the pool, applies the V2 formula, writes the pool and emits `Sync` and `Swap` ([HuffSwapVault.sol:341-366](../../src/vault/HuffSwapVault.sol#L341-L366)). It makes no external call.
+In Uniswap V2 each pool is its own contract and holds its own tokens. A multi-hop swap moves the intermediate token from one pair to the next, and calls each pair. In the vault every pool is a storage record in the same contract, and the tokens of all pools sit in the same balance. The hop loop, `_route` ([HuffSwapVault.sol:330-339](../../src/vault/HuffSwapVault.sol#L330-L339)), calls the private `_swap` once per hop. `_swap` reads the pool, applies the V2 formula, writes the pool and emits `Sync` and `Swap` ([HuffSwapVault.sol:342-367](../../src/vault/HuffSwapVault.sol#L342-L367)). It makes no external call.
 
 ```mermaid
 flowchart LR
@@ -76,7 +76,7 @@ In README.md's figures the second hop adds 21,789 / 19,903 gas on the vault, aga
 
 ### Internal balances
 
-The vault keeps an ERC-6909 ledger ([VaultLedger.sol:26-30](../../src/vault/VaultLedger.sol#L26-L30)). A trader who keeps funds in it can swap with `swapInternal`, which debits the input and credits the output in storage and calls no token at all ([HuffSwapVault.sol:277-287](../../src/vault/HuffSwapVault.sol#L277-L287); `_debit` and `_credit` at [VaultLedger.sol:111-122](../../src/vault/VaultLedger.sol#L111-L122)).
+The vault keeps an ERC-6909 ledger ([VaultLedger.sol:26-30](../../src/vault/VaultLedger.sol#L26-L30)). A trader who keeps funds in it can swap with `swapInternal`, which debits the input and credits the output in storage and calls no token at all ([HuffSwapVault.sol:278-288](../../src/vault/HuffSwapVault.sol#L278-L288); `_debit` and `_credit` at [VaultLedger.sol:111-122](../../src/vault/VaultLedger.sol#L111-L122)).
 
 This is the largest saving: `swapInternal` costs 37,505 / 33,940 for one hop and 59,294 / 53,843 for two. The balance has to get there first. In the bench a `deposit` costs 31,289 / 30,385 and a `withdraw` 27,123 / 26,449, and README.md works out that, for a balance that already exists, they are paid back from the third swap on. A first deposit into an empty balance costs more. The [In detail](../../README.md#against-uniswap-v2) bullets give the full arithmetic.
 
@@ -84,7 +84,7 @@ Internal moves also skip some logs. A balance move between a user and a pool is 
 
 ### No pair contract to call
 
-A pool is one packed storage word, reserves and timestamp, like the pair's `reserve0`, `reserve1` and `blockTimestampLast` ([HuffSwapVault.sol:41-45](../../src/vault/HuffSwapVault.sol#L41-L45)), plus two slots for the TWAP accumulators. Reading a pool is an `SLOAD`, not a call to another contract. The vault also computes amounts from the reserves it reads itself: there is no router asking each pair for `getReserves` before the swap, which is what Router02 measures in its arm ([Against Uniswap V2](../../README.md#against-uniswap-v2), arm 2).
+A pool is one packed storage word, reserves and timestamp, like the pair's `reserve0`, `reserve1` and `blockTimestampLast` ([HuffSwapVault.sol:42-46](../../src/vault/HuffSwapVault.sol#L42-L46)), plus two slots for the TWAP accumulators. Reading a pool is an `SLOAD`, not a call to another contract. The vault also computes amounts from the reserves it reads itself: there is no router asking each pair for `getReserves` before the swap, which is what Router02 measures in its arm ([Against Uniswap V2](../../README.md#against-uniswap-v2), arm 2).
 
 ### A transient lock, so no refund dependency
 
@@ -92,7 +92,7 @@ The Solidity vault's `nonReentrant` uses `TLOAD` and `TSTORE` ([VaultLedger.sol:
 
 ### LP shares in the ledger, so no LP token transfer and no permit
 
-LP shares are ERC-6909 balances in the same ledger, with `id = uint256(poolId)`. `removeLiquidity` debits the caller's shares and lowers the supply in place ([HuffSwapVault.sol:269-270](../../src/vault/HuffSwapVault.sol#L269-L270)). Through Router02, the LP tokens first move to the pair, which then burns them; this is why its `removeLiquidity` row carries a refund of 22,700 (2,800 for the lock, 19,900 for the pair's own LP balance returning to zero). There is also no LP token to approve, so the `*WithPermit` functions of Router02 have no counterpart ([Without a router](../../README.md#without-a-router)).
+LP shares are ERC-6909 balances in the same ledger, with `id = uint256(poolId)`. `removeLiquidity` debits the caller's shares and lowers the supply in place ([HuffSwapVault.sol:270-271](../../src/vault/HuffSwapVault.sol#L270-L271)). Through Router02, the LP tokens first move to the pair, which then burns them; this is why its `removeLiquidity` row carries a refund of 22,700 (2,800 for the lock, 19,900 for the pair's own LP balance returning to zero). There is also no LP token to approve, so the `*WithPermit` functions of Router02 have no counterpart ([Without a router](../../README.md#without-a-router)).
 
 From the wallet, `addLiquidity` costs 78,344 / 75,078 against 100,603 through Router02, and `removeLiquidity` 69,482 / 66,893 against 100,696 (README.md, "In detail").
 
@@ -100,16 +100,16 @@ From the wallet, `addLiquidity` costs 78,344 / 75,078 against 100,603 through Ro
 
 Figures in this section come from the table in [Solidity and BALLS/Huff, every function](../../README.md#solidity-and-ballshuff-every-function). Its first four columns are the default run, its last four the via-IR run. Δ is the Solidity figure minus the BALLS/Huff figure of the same run.
 
-README.md's summary: the port costs less than both Solidity builds on every function. Against via-IR it saves 7.0% to 7.8% on `swapInternal` and `swapExactOutInternal` (9.8% to 10.1% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.5% on the other functions that write, and 2.1% to 15.8% on the views. Against the default build it saves 8.9% to 9.7% on those two swaps (12.6% to 13.2% on `swapInternal` in the same block), 1.4% to 7.6% on the other functions that write, and 3.6% to 10.2% on the views. via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`.
+README.md's summary: the port costs less than both Solidity builds on every function. Against via-IR it saves 7.0% to 7.8% on `swapInternal` and `swapExactOutInternal` (9.9% to 10.1% on `swapInternal` when the pool was already updated in the same block), 1.2% to 6.6% on the other functions that write, and 2.1% to 16.4% on the views. Against the default build it saves 8.9% to 9.7% on those two swaps (12.6% to 13.2% on `swapInternal` in the same block), 1.4% to 7.6% on the other functions that write, and 3.6% to 10.2% on the views. via-IR is the cheaper Solidity build on every function that writes except `withdraw`, `depositETH` and `transferFrom`.
 
 A few rows from that table:
 
 | Function | Δ vs default | % | Δ vs via-IR | % |
 |---|---:|---:|---:|---:|
-| `swapInternal`, 1 hop | 3,565 | 9.7% | 2,776 | 7.7% |
-| `swapInternal`, 2 hops | 5,451 | 9.3% | 4,203 | 7.4% |
-| `swapExactIn`, 1 hop | 3,391 | 5.5% | 2,637 | 4.4% |
-| `addLiquidity` | 3,266 | 4.2% | 2,552 | 3.3% |
+| `swapInternal`, 1 hop | 3,565 | 9.7% | 2,796 | 7.8% |
+| `swapInternal`, 2 hops | 5,451 | 9.3% | 4,223 | 7.4% |
+| `swapExactIn`, 1 hop | 3,391 | 5.5% | 2,657 | 4.4% |
+| `addLiquidity` | 3,266 | 4.2% | 2,578 | 3.4% |
 | `removeLiquidity` | 2,589 | 3.7% | 2,085 | 3.1% |
 | `transfer` | 820 | 5.0% | 589 | 3.7% |
 
@@ -119,45 +119,49 @@ The choices below are listed without a per-technique measurement: README does no
 
 ### The dispatcher
 
-`MAIN` ([Vault.huff:79-85](../../src/Vault.huff#L79-L85)) routes a call in three steps ([Vault.huff:40-57](../../src/Vault.huff#L40-L57)):
+`MAIN` ([Vault.huff:81-87](../../src/Vault.huff#L81-L87)) routes a call in three steps ([Vault.huff:41-58](../../src/Vault.huff#L41-L58)):
 
-1. `swapInternal`, the arbitrage hot path, is compared first and skips the rest ([Vault.huff:81](../../src/Vault.huff#L81)).
-2. Every other selector goes through a 64-entry jump table ([Vault.huff:60-69](../../src/Vault.huff#L60-L69)) indexed by a hash of the selector, `((sig * 337) >> 25) & 63`. That is a constant number of instructions for every function, with no chain of comparisons.
-3. Each target re-checks its full selector and folds `callvalue` into the same test, so one jump rejects both a wrong selector and ETH sent to a nonpayable function ([Vault.huff:72-74](../../src/Vault.huff#L72-L74)).
+1. `swapInternal`, the arbitrage hot path, is compared first and skips the rest ([Vault.huff:83](../../src/Vault.huff#L83)).
+2. Every other selector goes through a 64-entry jump table ([Vault.huff:62-71](../../src/Vault.huff#L62-L71)) indexed by a hash of the selector, `((sig * 337) >> 25) & 63`. That is a constant number of instructions for every function, with no chain of comparisons.
+3. Each target re-checks its full selector and folds `callvalue` into the same test, so one jump rejects both a wrong selector and ETH sent to a nonpayable function ([Vault.huff:74-76](../../src/Vault.huff#L74-L76)).
 
 The hash is collision-free only for the current selector set; `build.sh` checks that on every build.
 
 ### `poolId` is the slot
 
-In the Solidity vault, `pools` is a mapping ([HuffSwapVault.sol:68](../../src/vault/HuffSwapVault.sol#L68)), so reading a pool hashes `poolId` with the mapping's slot. In the port, the pool word lives at slot `poolId` itself, and its accumulators at `poolId + 1` and `poolId + 2` ([template.huff:54-58](../../src/vault/huff/template.huff#L54-L58)). A hop computes `poolId` and loads it directly ([Swap.balls:223-231](../../src/vault/huff/Swap.balls#L223-L231)). README.md states the effect: this saves a keccak per hop ([Two implementations](../../README.md#two-implementations), "Storage layout").
+In the Solidity vault, `pools` is a mapping ([HuffSwapVault.sol:69](../../src/vault/HuffSwapVault.sol#L69)), so reading a pool hashes `poolId` with the mapping's slot. In the port, the pool word lives at slot `poolId` itself, and its accumulators at `poolId + 1` and `poolId + 2` ([template.huff:54-58](../../src/vault/huff/template.huff#L54-L58)). A hop computes `poolId` and loads it directly ([Swap.balls:223-231](../../src/vault/huff/Swap.balls#L223-L231)). README.md states the effect: this saves a keccak per hop ([Two implementations](../../README.md#two-implementations), "Storage layout").
 
 The cost is a documented deviation. `pools(id)`, `oracles(id)` and `totalSupply(id)` read raw slots, so they are exact only for ids that come from `poolId(a, b)`. Ledger slots carry a tag in the first word of their keccak preimage so that a pool slot and a balance slot cannot collide, as long as every address is clean ([template.huff:62-66](../../src/vault/huff/template.huff#L62-L66), invariant 1 at [template.huff:72-73](../../src/vault/huff/template.huff#L72-L73)).
 
 ### Raw memory, no free memory pointer
 
-The Solidity vault copies each pool into a `Pool memory` struct ([HuffSwapVault.sol:346](../../src/vault/HuffSwapVault.sol#L346)), which goes through Solidity's memory allocator. The port has no free memory pointer ([template.huff:89-92](../../src/vault/huff/template.huff#L89-L92)). The swaps keep their values on the stack and use only the scratch area `0x00..0x7f` for hash preimages, token calls, event data and return data; each write is consumed before the next one overwrites it ([Swap.balls:40-44](../../src/vault/huff/Swap.balls#L40-L44)). The liquidity functions keep one fixed frame at `0x80..0x17f`, the counterpart of the reference's `Pool memory p` and its locals ([Liquidity.balls:66-67](../../src/vault/huff/Liquidity.balls#L66-L67)), and emit `Mint` and `Burn` straight from it.
+The Solidity vault copies each pool into a `Pool memory` struct ([HuffSwapVault.sol:347](../../src/vault/HuffSwapVault.sol#L347)), which goes through Solidity's memory allocator. The port has no free memory pointer ([template.huff:89-94](../../src/vault/huff/template.huff#L89-L94)). The swaps keep their values on the stack and use only the scratch area `0x00..0x7f` for hash preimages, token calls, event data and return data; each write is consumed before the next one overwrites it ([Swap.balls:40-44](../../src/vault/huff/Swap.balls#L40-L44)). `flashSwapThenPay` also writes its callback's calldata from `0x1c`, past `0x80` when its `data` is not empty, and leaves it dead after the call. The liquidity functions keep one fixed frame at `0x80..0x17f`, the counterpart of the reference's `Pool memory p` and its locals ([Liquidity.balls:66-67](../../src/vault/huff/Liquidity.balls#L66-L67)), and emit `Mint` and `Burn` straight from it.
 
 ### Stack scheduling
 
-BALLS compiles named values into stack code: it orders the operations and inserts the `DUP`, `SWAP` and `POP` instructions ([Two implementations](../../README.md#two-implementations)). `build.sh` runs it with `-d` ([build.sh:19](../../build.sh#L19)), its Dijkstra scheduler ([Gas](../../README.md#gas), compiler settings). Branches and loops are hand-written Huff in `template.huff`, and each one is declared to BALLS with its stack effect and its reads and writes, so the scheduler knows which statements it may move around the call ([template.huff:176-181](../../src/vault/huff/template.huff#L176-L181)). [03-balls-to-huff.md](03-balls-to-huff.md) covers this pipeline.
+BALLS compiles named values into stack code: it orders the operations and inserts the `DUP`, `SWAP` and `POP` instructions ([Two implementations](../../README.md#two-implementations)). `build.sh` runs it with `-d` ([build.sh:19](../../build.sh#L19)), its Dijkstra scheduler ([Gas](../../README.md#gas), compiler settings). Branches and loops are hand-written Huff in `template.huff`, and each one is declared to BALLS with its stack effect and its reads and writes, so the scheduler knows which statements it may move around the call ([template.huff:179-184](../../src/vault/huff/template.huff#L179-L184)). [03-balls-to-huff.md](03-balls-to-huff.md) covers this pipeline.
 
 ### Parameter order
 
-With a stack machine, the order in which a function takes its arguments changes how many `DUP` and `SWAP` instructions its callers need. Three commits reordered parameters and kept the cheaper orders: `39623f4` (with the regenerated output in `3ae7d2d`) for `_EMIT_TRANSFER`, `2ab4e6a` for eight BALLS fns that no hand-written macro calls, and `c9f3dca` for the callbacks of the hop loops, such as `_SWAP_TWAP(id, elapsed, packed)` ([Swap.balls:173](../../src/vault/huff/Swap.balls#L173)), which `SWAP_TWAP_IF` tests with one `dup2` ([template.huff:386-393](../../src/vault/huff/template.huff#L386-L393)). The current figures in README.md include all three.
+With a stack machine, the order in which a function takes its arguments changes how many `DUP` and `SWAP` instructions its callers need. Three commits reordered parameters and kept the cheaper orders: `39623f4` (with the regenerated output in `3ae7d2d`) for `_EMIT_TRANSFER`, `2ab4e6a` for eight BALLS fns that no hand-written macro calls, and `c9f3dca` for the callbacks of the hop loops, such as `_SWAP_TWAP(id, elapsed, packed)` ([Swap.balls:173](../../src/vault/huff/Swap.balls#L173)), which `SWAP_TWAP_IF` tests with one `dup2` ([template.huff:389-396](../../src/vault/huff/template.huff#L389-L396)). The current figures in README.md include all three.
 
 ### Work moved out of the loop
 
 Some checks run once per swap instead of once per hop, because an invariant makes them redundant later:
 
-- **Amount checks on the first hop only.** The reference checks `amountIn == 0` and `amountIn > type(uint112).max` in every hop. The port runs them once, in `_HOPS_START` and `FIRST_HOP_CHECKS`: every later hop takes the previous hop's output, which is in `[1, reserveOut)` and so below 2^112 ([Swap.balls:252-257](../../src/vault/huff/Swap.balls#L252-L257), [template.huff:329-346](../../src/vault/huff/template.huff#L329-L346)).
-- **One body per direction.** `_HOP_01` and `_HOP_10` ([Swap.balls:223-246](../../src/vault/huff/Swap.balls#L223-L246)) each is written for one direction, so neither selects between values at run time; `HOP_BY_DIRECTION` takes one jump to pick one ([template.huff:370-380](../../src/vault/huff/template.huff#L370-L380)). README.md measures the other direction at 10 gas more per hop in both vaults (one jump in the port), and 38 more in the via-IR Solidity build.
-- **No lock held where nothing can re-enter.** The pool functions that call no token (`swapInternal`, `swapExactOutInternal`, `addLiquidityInternal`, `removeLiquidityInternal`) use `CHECK_UNLOCKED`: it reverts if a lock is held, and writes 0 back without ever setting it ([template.huff:235-250](../../src/vault/huff/template.huff#L235-L250)). That write is kept on purpose, so that a static call halts where the reference's `nonReentrant` halts.
+- **Amount checks on the first hop only.** The reference checks `amountIn == 0` and `amountIn > type(uint112).max` in every hop. The port runs them once, in `_HOPS_START` and `FIRST_HOP_CHECKS`: every later hop takes the previous hop's output, which is in `[1, reserveOut)` and so below 2^112 ([Swap.balls:252-257](../../src/vault/huff/Swap.balls#L252-L257), [template.huff:332-349](../../src/vault/huff/template.huff#L332-L349)).
+- **One body per direction.** `_HOP_01` and `_HOP_10` ([Swap.balls:223-246](../../src/vault/huff/Swap.balls#L223-L246)) each is written for one direction, so neither selects between values at run time; `HOP_BY_DIRECTION` takes one jump to pick one ([template.huff:373-383](../../src/vault/huff/template.huff#L373-L383)). README.md measures the other direction at 10 gas more per hop in both vaults (one jump in the port), and 38 more in the via-IR Solidity build.
+- **No lock held where nothing can re-enter.** The pool functions that call no token (`swapInternal`, `swapExactOutInternal`, `addLiquidityInternal`, `removeLiquidityInternal`) use `CHECK_UNLOCKED`: it reverts if a lock is held, and writes 0 back without ever setting it ([template.huff:238-253](../../src/vault/huff/template.huff#L238-L253)). That write is kept on purpose, so that a static call halts where the reference's `nonReentrant` halts.
 
 ### The cost: a larger runtime
 
-The port's runtime is larger than both Solidity builds: 17,754 bytes, against 14,480 (default) and 12,420 (via-IR), from the same table. That is 3,274 bytes (22.6%) more than the default build and 5,334 bytes (42.9%) more than via-IR.
+The port's runtime is larger than both Solidity builds: 19,172 bytes, against 15,327 (default) and 12,994 (via-IR), from the same table. That is 3,845 bytes (25.1%) more than the default build and 6,178 bytes (47.5%) more than via-IR.
 
 The size is not attributed to any one choice. Two things make the code larger: each hop body is written twice (one per direction), and the macros are inlined where they are used. A larger runtime costs more to deploy; README.md does not measure deployment.
+
+## The flash swap against a loan
+
+`flashSwapThenPay` gives the caller the output before it pays ([01-overview.md](01-overview.md#flash-swap-the-output-before-the-payment)). Without it, the same trade borrows the input from an outside lender and swaps it with `swapExactOut`. README's [Flash swap against a loan](../../README.md#flash-swap-against-a-loan) rows measure both, from two instances of one bot contract, against a zero-fee lender stub that only transfers the input out, calls back and pulls it back. Net of the loan's refund of 5,600, the flash swap costs 16,252 / 16,582 gas less for one hop and 16,493 / 16,823 less for two (default build). That gap is the loan's own work, measured on a stub that is a lower bound on what an outside lender costs; it does not make the swap itself cheaper.
 
 ## What these figures do not claim
 

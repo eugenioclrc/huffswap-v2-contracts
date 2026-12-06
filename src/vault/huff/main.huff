@@ -198,11 +198,11 @@
     clean:
 }
 
-/// Reverts with empty data when cond is non-zero, the way Solidity's ABI decoder rejects calldata. Every
-/// function that takes arguments ors all of its decoder checks into one cond: calldata shorter than its static
-/// head, an address with dirty upper bits, a bool above 1, a bytes4 with low bytes set, and for the eight swaps
-/// the address[] offset, length and bounds (_DECODE_PATH in Swap.balls). swapInternal adds callvalue, which
-/// the dispatcher does not check for it. Stack: [cond] -> [].
+/// Reverts with empty data when cond is non-zero, as Solidity does in two places. Its ABI decoder: every function
+/// that takes arguments ors all of its decoder checks into one cond (calldata shorter than its static head, a dirty
+/// address, a bool above 1, a bytes4 with low bytes set, the address[] of the nine path functions in _DECODE_PATH,
+/// flashSwapThenPay's bytes in _BAD_BYTES; swapInternal adds callvalue). Its extcodesize test before a call: WETH
+/// in depositETH (Ledger.balls), the caller in flashSwapThenPay (SwapOut.balls). Stack: [cond] -> [].
 #define macro REVERT_EMPTY_IF() = takes(1) returns(0) {
     // [cond]
     iszero ok jumpi
