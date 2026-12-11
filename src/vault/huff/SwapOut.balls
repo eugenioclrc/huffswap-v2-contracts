@@ -8,7 +8,7 @@
 //   SWAP_EXACT_OUT                swapExactOut               wallet (pull)    -> `to` (transfer)
 //   SWAP_EXACT_OUT_FROM_INTERNAL  swapExactOutFromInternal   internal balance -> `to` (transfer)
 //   FLASH_SWAP_THEN_PAY           flashSwapThenPay           `to` (transfer), callback, then wallet (pull)
-//   _ROUTE_OUT: HOPS_OUT (template.huff), then the amountInMax check     _routeOut
+//   HOPS_OUT (template.huff), including the amountInMax check            _routeOut
 //   _HOP_OUT_01 / _HOP_OUT_10, with _POOL_ID and _QUOTE_IN               _swapOut, one fn per direction
 //   _PULL_EXACT, on _PULL_UNCAPPED (Ledger.balls)                        _pullExact on _pullUncapped
 //   _BAD_BYTES: the decoder's checks of `bytes data`                     abi.decode of flashSwapThenPay
@@ -20,8 +20,7 @@
 // BUBBLE_REVERT_UNLESS, MASK112, MASK64, FLASH_CALLBACK_SIG), Swap.balls (the fns above), Ledger.balls
 // (_PULL_UNCAPPED, _CREDIT, _DEBIT) and src/libraries (REQUIRE, LOCK, ERC20_TRANSFER).
 //
-// How the hop loop plugs in. BALLS has no loops, so the loop over the path is the hand-written macro HOPS_OUT in
-// template.huff, called by _ROUTE_OUT. It walks the path backwards and calls back into this file by name:
+// All five entry points call HOPS_OUT in template.huff. It walks the path backwards and calls these BALLS fns.
 //   HOPS_OUT(lastPos, amountOut, firstPos) -> amountIn
 //     _HOPS_OUT_START        once: reads path[n - 1] and path[n - 2], checks amountOut
 //     loop:
@@ -92,6 +91,7 @@
 
 // Externs: hand-written macros and fns of other files (stack and effects as explained in template.huff).
 extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)                     // src/libraries/Errors.huff
+extern CHECK_DEADLINE(offset) stack(0, 0) writes(CONTROL_FLOW)           // template.huff
 extern LOCK() stack(0, 0) writes(CONTROL_FLOW, STORAGE)                  // src/libraries/ReentrancyGuard.huff
 extern CHECK_UNLOCKED() stack(0, 0) writes(CONTROL_FLOW, STORAGE)        // template.huff
 extern LOAD_ADDRESS() stack(1, 1) writes(CONTROL_FLOW)                   // template.huff
@@ -188,14 +188,6 @@ fn _HOP_OUT_NEXT(amountOut, pos, tokenOut) -> (tokenIn, tokenOut, amountOut, inP
 // Entry points (dispatched from src/Vault.huff) and the steps they share
 // ---------------------------------------------------------------------------------------------------------
 
-/// The reference's _routeOut: runs the hops from the last pool to the first (HOPS_OUT, template.huff) for
-/// amountOut and returns the first pool's input; ExcessiveInputAmount() = 0xe1b0da4f when it is above
-/// amountInMax (calldata 0x44). Its arguments come in HOPS_OUT's order, which spares a swap.
-fn _ROUTE_OUT(lastPos, amountOut, firstPos) -> (amountIn) {
-    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
-    REQUIRE<__FUNC_SIG(ExcessiveInputAmount)>(iszero(gt(amountIn, calldataload(0x44))))
-}
-
 /// The reference's _pullExact: the vault must receive exactly amount of token from msg.sender. Less (a
 /// fee-on-transfer token) or more (an over-delivering one) reverts InsufficientInputAmount() = 0x098fb561, after
 /// _PULL_UNCAPPED's own reverts, so nothing is left stuck in the vault. Scratch: 0x00..0x7f.
@@ -209,14 +201,15 @@ fn _PULL_EXACT(token, amount) -> () {
 /// balance and credits amountOut to it.
 /// Reverts: steps 1-3 and 5-8 of the header's revert order (no receiver to check).
 fn SWAP_EXACT_OUT_INTERNAL() -> () {
-    firstPos = add(calldataload(0x04), 0x24)
-    lastPos = _DECODE_PATH(lt(calldatasize(), 0x84), firstPos)
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
+    offset = calldataload(0x04)
+    firstPos = add(offset, 0x24)
+    lastPos = _DECODE_PATH(lt(calldatasize(), 0x84), offset)
+    CHECK_DEADLINE<0x64>()
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED), so there is nothing to clear
     CHECK_UNLOCKED()
     _CHECK_PATH(firstPos, lastPos)
     amountOut = calldataload(0x24)
-    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
     _DEBIT(caller(), calldataload(firstPos), amountIn)
     _CREDIT(caller(), calldataload(lastPos), amountOut)
@@ -230,13 +223,14 @@ fn SWAP_EXACT_OUT_INTERNAL() -> () {
 /// wallet and credits amountOut to the caller's internal balance.
 /// Reverts: steps 1-3 and 5-8 of the header's revert order (no receiver to check).
 fn SWAP_EXACT_OUT_TO_INTERNAL() -> () {
-    firstPos = add(calldataload(0x04), 0x24)
-    lastPos = _DECODE_PATH(lt(calldatasize(), 0x84), firstPos)
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x64))))
+    offset = calldataload(0x04)
+    firstPos = add(offset, 0x24)
+    lastPos = _DECODE_PATH(lt(calldatasize(), 0x84), offset)
+    CHECK_DEADLINE<0x64>()
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
     amountOut = calldataload(0x24)
-    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
     _PULL_EXACT(calldataload(firstPos), amountIn)
     _CREDIT(caller(), calldataload(lastPos), amountOut)
@@ -249,16 +243,17 @@ fn SWAP_EXACT_OUT_TO_INTERNAL() -> () {
 /// wallet and transfers amountOut to `to`.
 /// Reverts: every step of the header's revert order.
 fn SWAP_EXACT_OUT() -> () {
-    firstPos = add(calldataload(0x04), 0x24)
+    offset = calldataload(0x04)
+    firstPos = add(offset, 0x24)
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
-    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), firstPos)
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
+    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), offset)
+    CHECK_DEADLINE<0x84>()
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountOut = calldataload(0x24)
-    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
     _PULL_EXACT(calldataload(firstPos), amountIn)
     ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
@@ -271,16 +266,17 @@ fn SWAP_EXACT_OUT() -> () {
 /// balance and transfers amountOut to `to`.
 /// Reverts: every step of the header's revert order.
 fn SWAP_EXACT_OUT_FROM_INTERNAL() -> () {
-    firstPos = add(calldataload(0x04), 0x24)
+    offset = calldataload(0x04)
+    firstPos = add(offset, 0x24)
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits fails the decoder too
-    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), firstPos)
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0x84))))
+    lastPos = _DECODE_PATH(or(lt(calldatasize(), 0xa4), shr(0xa0, receiver)), offset)
+    CHECK_DEADLINE<0x84>()
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountOut = calldataload(0x24)
-    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
     _DEBIT(caller(), calldataload(firstPos), amountIn)
     ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
@@ -327,16 +323,17 @@ fn _FLASH_CALLBACK(amountIn) -> () {
 /// wallet. The pools are written before the callback, so the callback sees them after the swap.
 /// Reverts: the header's revert order, with its flashSwapThenPay tail.
 fn FLASH_SWAP_THEN_PAY() -> () {
-    firstPos = add(calldataload(0x04), 0x24)
+    offset = calldataload(0x04)
+    firstPos = add(offset, 0x24)
     receiver = calldataload(0x64)
     // a receiver with dirty upper bits and a malformed `data` fail the decoder too
-    lastPos = _DECODE_PATH(or(or(lt(calldatasize(), 0xc4), shr(0xa0, receiver)), _BAD_BYTES()), firstPos)
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
+    lastPos = _DECODE_PATH(or(or(lt(calldatasize(), 0xc4), shr(0xa0, receiver)), _BAD_BYTES()), offset)
+    CHECK_DEADLINE<0xa4>()
     LOCK()
     _CHECK_PATH(firstPos, lastPos)
     _CHECK_TO(receiver)
     amountOut = calldataload(0x24)
-    amountIn = _ROUTE_OUT(lastPos, amountOut, firstPos)
+    amountIn = HOPS_OUT(lastPos, amountOut, firstPos)
     // the hops checked every element
     ERC20_TRANSFER(receiver, amountOut, calldataload(lastPos))
     _FLASH_CALLBACK(amountIn)

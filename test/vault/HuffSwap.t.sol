@@ -442,6 +442,8 @@ contract HuffVaultSwapTest is HuffSwapFixture {
             V v = V(i);
             uint256 h = _headSize(v);
             _same(alice, _raw(v, h, 1e18, carol, ok2)); // well formed
+            bytes memory unaligned = _raw(v, h + 1, 1e18, carol, bytes.concat(hex"00", ok2));
+            assertGt(abi.decode(_same(alice, unaligned), (uint256)), 0);
             _same(alice, _raw(v, h + 0x20, 1e18, carol, bytes.concat(bytes32(0), ok2))); // gap before the array
             _same(alice, _raw(v, h, 1e18, carol, bytes.concat(ok2, hex"deadbeef"))); // trailing bytes
             _same(alice, _raw(v, h, 1e18, carol, abi.encode(uint256(2), address(a)))); // one element short

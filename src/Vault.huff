@@ -89,6 +89,21 @@
     not_found:
       0x00 dup1 revert
 
+    expired:
+      _REVERT(__FUNC_SIG(Expired))
+
+    overflow:
+      _REVERT(__FUNC_SIG(Overflow))
+
+    insufficient_output:
+      _REVERT(__FUNC_SIG(InsufficientOutputAmount))
+
+    excessive_input:
+      _REVERT(__FUNC_SIG(ExcessiveInputAmount))
+
+    lock_held:
+      _REVERT(__FUNC_SIG(Reentrancy))
+
     // swapInternal(address[],uint256,uint256,uint256)
     swapInternalJump:
       SWAP_INTERNAL()

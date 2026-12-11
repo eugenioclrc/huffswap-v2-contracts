@@ -1,4 +1,4 @@
-/// @title HuffSwap Vault, Huff port: map, storage layout, invariants, constants, events and hand-written macros
+/// @title HuffSwap Vault, Huff port: map, storage layout, invariants, constants, events and hand-written control flow
 /// @notice Huff port of src/vault/HuffSwapVault.sol and src/vault/VaultLedger.sol, which stay the reference and
 ///         the spec. The port is equivalent as seen from outside: same ABI, same return data, same events, the
 ///         same revert data (custom errors, Panic(0x11), and empty data where Solidity reverts without a
@@ -8,7 +8,7 @@
 /// @dev Map of the port
 ///        src/Vault.huff                  entry point: the function table and the selector dispatcher (MAIN)
 ///        src/vault/huff/template.huff    this file: storage layout, invariants, constants, event topics and the
-///                                        Huff macros BALLS cannot express (branches, the hop loop, reverts)
+///                                        control flow BALLS cannot express (branches, hop loops, reverts)
 ///        src/vault/huff/Slots.balls      the slots of a balance, an allowance and an operator flag, and why
 ///                                        their preimages are tagged
 ///        src/vault/huff/Ledger.balls     VaultLedger: deposit, withdraw, transfer, transferFrom, approve,
@@ -176,7 +176,7 @@
 #define error MulDivFailed()
 #define error DivitionByZero()
 
-// Hand-written macros. Each one is declared in the .balls files that use it as
+// Hand-written Huff macros and functions. Each is declared in the .balls files that use it as
 // `extern NAME() stack(in, out) reads(...) writes(...)`: stack(in, out) is its stack effect, and reads / writes
 // list its effects (CONTROL_FLOW, MEMORY, STORAGE, RECEIPT_LOGS), which the BALLS scheduler uses to decide which
 // statements it may reorder around the call. Keep those declarations in step with the stacks and effects
@@ -184,6 +184,16 @@
 // pick one of two BALLS fns (the _NAME fns of Liquidity.balls and Swap.balls).
 
 // ---- Calldata decoding and revert helpers
+
+/// The deadline word is at a fixed offset for each entry point. Equality with the block timestamp is valid.
+#define macro CHECK_DEADLINE(offset) = takes(0) returns(0) {
+    <offset> calldataload timestamp gt expired jumpi
+}
+
+/// Callers OR two amounts to check that both fit in a reserve.
+#define macro CHECK_UINT112() = takes(1) returns(0) {
+    0x70 shr overflow jumpi
+}
 
 /// Reads an address from calldata at a computed position. Dirty upper bits revert with empty data, as
 /// Solidity's decoder does when an element of a calldata address[] is accessed (invariant 1). Reads path[0]
@@ -193,9 +203,7 @@
 #define macro LOAD_ADDRESS() = takes(1) returns(1) {
     // [pos]
     calldataload
-    dup1 0xa0 shr iszero clean jumpi
-    0x00 dup1 revert
-    clean:
+    dup1 0xa0 shr REVERT_EMPTY_IF()
 }
 
 /// Reverts with empty data when cond is non-zero, as Solidity does in two places. Its ABI decoder: every function
@@ -205,9 +213,7 @@
 /// in depositETH (Ledger.balls), the caller in flashSwapThenPay (SwapOut.balls). Stack: [cond] -> [].
 #define macro REVERT_EMPTY_IF() = takes(1) returns(0) {
     // [cond]
-    iszero ok jumpi
-    0x00 dup1 revert
-    ok:
+    not_found jumpi
 }
 
 /// Panic(uint256 code) when cond is non-zero: the revert of the reference's checked arithmetic (the vault
@@ -246,9 +252,7 @@
 /// (src/libraries/ReentrancyGuard.huff).
 /// Stack: [] -> []. Reads the transient LOCKED_SLOT and writes 0 back to it.
 #define macro CHECK_UNLOCKED() = takes(0) returns(0) {
-    [LOCKED_SLOT] tload iszero ok jumpi
-    _REVERT(__FUNC_SIG(Reentrancy))
-    ok:
+    REVERT_IF_LOCKED()
     0x00 [LOCKED_SLOT] tstore // halts in a static frame, like the reference
 }
 
@@ -351,11 +355,10 @@
 /// _route's loop: runs the hops of the path from the calldata position of path[0] (already checked) to that of
 /// the last element. The caller has already required two elements or more (InvalidPath()), so the first hop
 /// always runs; each hop leaves its tokenOut as the next tokenIn, and the loop ends once the position of
-/// tokenOut reaches last (positions step by 32 from pos, and last = pos + 32 * (length - 1)). The caller
-/// checks amountOutMin afterwards, as _route does.
+/// tokenOut reaches last. The four entry points call this loop and its final amountOutMin check.
 /// Stack: [last, amountIn, pos] -> [amountOut]. Effects: those of the hops (pool word and oracle slots,
 /// scratch, Sync and Swap logs) and their reverts.
-#define macro HOPS() = takes(3) returns(1) {
+#define fn HOPS() = takes(3) returns(1) {
     // takes: [last, amount, pos]
     _HOPS_START()                        // [last, tokenOut, outPos, amount, tokenOut, tokenIn]: outPos is
                                          // the position of tokenOut (pos + 32, path[1])
@@ -363,11 +366,12 @@
         dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
         HOP_BY_DIRECTION()               // side, whose pool (token, token) has no reserves)
                                          // [last, tokenOut, outPos, amountOut]
-        dup4 dup3 lt iszero done jumpi   // outPos >= last: no hop left
+        dup4 dup3 eq done jumpi          // outPos == last: no hop left
         _HOP_NEXT()                      // [last, path[i + 2], outPos + 32, amountOut, path[i + 2], tokenOut]
         loop jump
     done:
         swap3 pop pop pop
+        dup1 0x44 calldataload gt insufficient_output jumpi // amountOut < amountOutMin
 }
 
 /// One hop in the pool's direction (_HOP_01 when tokenIn < tokenOut, else _HOP_10), so neither side needs a
@@ -402,10 +406,10 @@
 /// (InvalidPath()), so the last pool's hop always runs. Each hop's input is the amount the hop before it in the
 /// path has to deliver, and its tokenIn that hop's tokenOut; the loop ends once the position of tokenIn reaches
 /// first (positions step down by 32 from last - 32). A pool that comes back is read as the later hop left it,
-/// as in the reference. The caller checks amountInMax afterwards, as _routeOut does.
+/// as in the reference. The five entry points share the loop and its final amountInMax check.
 /// Stack: [first, amountOut, last] -> [amountIn]. Effects: those of the hops (pool word and oracle slots,
 /// scratch, Sync and Swap logs, the last pool's first) and their reverts.
-#define macro HOPS_OUT() = takes(3) returns(1) {
+#define fn HOPS_OUT() = takes(3) returns(1) {
     // takes: [first, amount, last]
     _HOPS_OUT_START()                    // [first, tokenIn, inPos, amount, tokenOut, tokenIn]: inPos is the
                                          // position of tokenIn (last - 32, path[n - 2])
@@ -413,11 +417,12 @@
         dup2 dup2 lt                     // zeroForOne: tokenIn < tokenOut (equal tokens take the 1-to-0
         HOP_OUT_BY_DIRECTION()           // side, whose pool (token, token) has no reserves)
                                          // [first, tokenIn, inPos, amountIn]
-        dup4 dup3 gt iszero done jumpi   // inPos <= first: no hop left
+        dup4 dup3 eq done jumpi          // inPos == first: no hop left
         _HOP_OUT_NEXT()                  // [first, path[i - 2], inPos - 32, amountIn, tokenIn, path[i - 2]]
         loop jump
     done:
         swap3 pop pop pop
+        dup1 0x44 calldataload lt excessive_input jumpi     // amountIn > amountInMax
 }
 
 /// One exact-output hop in the pool's direction (_HOP_OUT_01 when tokenIn < tokenOut, else _HOP_OUT_10).

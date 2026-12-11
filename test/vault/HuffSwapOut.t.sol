@@ -560,6 +560,7 @@ contract HuffVaultSwapOutTest is HuffSwapFixture {
             O v = O(i);
             uint256 h = _headSize(v);
             _ok(_same(alice, _raw(v, h, 1e18, carol, ok2))); // well formed
+            _ok(_same(alice, _raw(v, h + 1, 1e18, carol, bytes.concat(hex"00", ok2)))); // unaligned array
             _ok(_same(alice, _raw(v, h + 0x20, 1e18, carol, bytes.concat(bytes32(0), ok2)))); // gap before the array
             _ok(_same(alice, _raw(v, h, 1e18, carol, bytes.concat(ok2, hex"deadbeef")))); // trailing bytes
             _empty(_same(alice, _raw(v, h, 1e18, carol, abi.encode(uint256(2), address(a))))); // one element short

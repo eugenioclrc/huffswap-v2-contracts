@@ -332,8 +332,11 @@ contract HuffSwapVault is VaultLedger {
         returns (uint256 amountOut)
     {
         amountOut = amountIn;
-        for (uint256 i; i + 1 < path.length; ++i) {
-            amountOut = _swap(path[i], path[i + 1], amountOut);
+        address tokenIn = path[0];
+        for (uint256 i = 1; i < path.length; ++i) {
+            address tokenOut = path[i];
+            amountOut = _swap(tokenIn, tokenOut, amountOut);
+            tokenIn = tokenOut;
         }
         if (amountOut < amountOutMin) revert InsufficientOutputAmount();
     }
@@ -459,8 +462,15 @@ contract HuffSwapVault is VaultLedger {
         returns (uint256 amountIn)
     {
         amountIn = amountOut;
-        for (uint256 i = path.length - 1; i != 0; --i) {
-            amountIn = _swapOut(path[i - 1], path[i], amountIn);
+        uint256 i = path.length - 1;
+        address tokenOut = path[i];
+        while (i != 0) {
+            unchecked {
+                --i;
+            }
+            address tokenIn = path[i];
+            amountIn = _swapOut(tokenIn, tokenOut, amountIn);
+            tokenOut = tokenIn;
         }
         if (amountIn > amountInMax) revert ExcessiveInputAmount();
     }

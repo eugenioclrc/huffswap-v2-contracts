@@ -28,6 +28,8 @@
 
 // Externs: hand-written macros and fns of other files (stack and effects as explained in template.huff).
 extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)                     // src/libraries/Errors.huff
+extern CHECK_UINT112() stack(1, 0) writes(CONTROL_FLOW)                  // template.huff
+extern CHECK_DEADLINE(offset) stack(0, 0) writes(CONTROL_FLOW)           // template.huff
 extern PANIC_IF(code) stack(1, 0) writes(CONTROL_FLOW, MEMORY)           // template.huff
 extern LOCK() stack(0, 0) writes(CONTROL_FLOW, STORAGE)                  // src/libraries/ReentrancyGuard.huff
 extern UNLOCK() stack(0, 0) reads(CONTROL_FLOW) writes(STORAGE)          // src/libraries/ReentrancyGuard.huff
@@ -110,7 +112,7 @@ fn ADD_LIQUIDITY() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
+    CHECK_DEADLINE<0xc4>()
     LOCK()
     _ADD_PREPARE(token1, calldataload(0x44), calldataload(0x64), token0)
     _PULL_PAIRED(token0, token1)
@@ -127,7 +129,7 @@ fn ADD_LIQUIDITY_INTERNAL() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xe4), shr(0xa0, or(token0, token1))))
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xc4))))
+    CHECK_DEADLINE<0xc4>()
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
     _ADD_PREPARE(token1, calldataload(0x44), calldataload(0x64), token0)
@@ -148,7 +150,7 @@ fn REMOVE_LIQUIDITY() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
+    CHECK_DEADLINE<0xa4>()
     LOCK()
     _REMOVE(token0, token1, calldataload(0x84), calldataload(0x64), calldataload(0x44))
     ERC20_TRANSFER(caller(), mload(0x120), token0)
@@ -165,7 +167,7 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
     token1 = calldataload(0x24)
     // the decoder's checks as one empty revert: short calldata, dirty addresses
     REVERT_EMPTY_IF(or(lt(calldatasize(), 0xc4), shr(0xa0, or(token0, token1))))
-    REQUIRE<__FUNC_SIG(Expired)>(iszero(gt(timestamp(), calldataload(0xa4))))
+    CHECK_DEADLINE<0xa4>()
     // no external call: the lock is checked but never held (see CHECK_UNLOCKED)
     CHECK_UNLOCKED()
     _REMOVE(token0, token1, calldataload(0x84), calldataload(0x64), calldataload(0x44))
@@ -183,7 +185,7 @@ fn REMOVE_LIQUIDITY_INTERNAL() -> () {
 /// from calldata (0x84 / 0xa4): InsufficientAmount0() = 0x7a1689ac, InsufficientAmount1() = 0x79d1b9c9.
 fn _ADD_PREPARE(token1, desired0, desired1, token0) -> () {
     // when either desired amount is above uint112
-    REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(desired0, desired1), MASK112)))
+    CHECK_UINT112(or(desired0, desired1))
     id = _SORTED_POOL_ID(token0, token1)
     _LOAD_POOL(id)
     _OPTIMAL(desired0, desired1, 0x120)
@@ -406,7 +408,7 @@ fn _LOAD_POOL(id) -> () {
 /// over the time elapsed since the last update when it is > 0 and both old reserves (frame) are != 0 (TWAP_IF,
 /// _TWAP); stores the pool word at slot poolId with the block timestamp; emits Sync(id, balance0, balance1).
 fn _UPDATE_POOL(balance0, balance1) -> () {
-    REQUIRE<__FUNC_SIG(Overflow)>(iszero(gt(or(balance0, balance1), MASK112)))
+    CHECK_UINT112(or(balance0, balance1))
     id = mload(0x80)
     // uint32 arithmetic: the elapsed time wraps mod 2^32
     elapsed = and(sub(timestamp(), mload(0xe0)), MASK32)

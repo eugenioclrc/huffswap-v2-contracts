@@ -42,11 +42,11 @@ The libraries are not concatenated: `template.huff` includes them ([template.huf
 
 BALLS describes itself as an experimental compiler for Huff authors: you write EVM operations on named values, and it chooses their evaluation order and inserts the `DUP`, `SWAP` and `POP` instructions that put operands in place. Each `fn` becomes one Huff macro, with a comment that shows the stack after each instruction. The README of this repository says the same ([README.md:41](../../README.md#L41)).
 
-What BALLS cannot express is control flow. It has no `if`/`else` and no loops ([template.huff:183-184](../../src/vault/huff/template.huff#L183-L184)). A `fn` body is straight-line code. Every branch and the two hop loops are hand-written Huff macros in `template.huff`, covered below.
+What BALLS cannot express is control flow. It has no `if`/`else` and no loops ([template.huff:183-184](../../src/vault/huff/template.huff#L183-L184)). A `fn` body is straight-line code. The branches and the two hop loops are written by hand in `template.huff`.
 
 ### A fn and its output
 
-`_QUOTE` is the Uniswap V2 price with the 0.3% fee ([Swap.balls:159-164](../../src/vault/huff/Swap.balls#L159-L164)):
+`_QUOTE` is the Uniswap V2 price with the 0.3% fee ([Swap.balls:147-152](../../src/vault/huff/Swap.balls#L147-L152)):
 
 ```text
 fn _QUOTE(amountIn, reserveOut, reserveIn) -> (amountOut) {
@@ -57,7 +57,7 @@ fn _QUOTE(amountIn, reserveOut, reserveIn) -> (amountOut) {
 }
 ```
 
-BALLS 0.0.5 with `-d` produces this macro ([Swap.huff:381-401](../../src/vault/huff/Swap.huff#L381-L401)):
+BALLS 0.0.5 with `-d` produces this macro ([Swap.huff:354-374](../../src/vault/huff/Swap.huff#L354-L374)):
 
 ```huff
 #define macro _QUOTE() = takes(3) returns(1) {
@@ -90,7 +90,7 @@ Notes on the output:
 3. Macro arguments and stack arguments mix. `REQUIRE<__FUNC_SIG(...)>(cond)` passes the error selector inline, as a Huff macro argument, and the condition on the stack.
 4. The whole body has one `SWAP` (`swap3`); `-d` searches for the schedule with the fewest.
 
-A call to another `fn` becomes a macro invocation, which `hnc` expands in place: `_HOP_01` calls `_POOL_ID()` ([Swap.huff:290](../../src/vault/huff/Swap.huff#L290)). BALLS writes the macros of a file in alphabetical order, whatever the order of the `fn`s in the source ([Liquidity.balls:26-27](../../src/vault/huff/Liquidity.balls#L26-L27)). With `--output-path`, it replaces the region between `// balls-insert-start` and `// balls-insert-end` in the output file ([Slots.huff:1](../../src/vault/huff/Slots.huff#L1), [Slots.huff:45](../../src/vault/huff/Slots.huff#L45)).
+A call to another `fn` becomes a macro invocation, which `hnc` expands in place: `_HOP_01` calls `_POOL_ID()` ([Swap.huff:263](../../src/vault/huff/Swap.huff#L263)). BALLS writes the macros of a file in alphabetical order, whatever the order of the `fn`s in the source ([Liquidity.balls:26-27](../../src/vault/huff/Liquidity.balls#L26-L27)). With `--output-path`, it replaces the region between `// balls-insert-start` and `// balls-insert-end` in the output file ([Slots.huff:1](../../src/vault/huff/Slots.huff#L1), [Slots.huff:45](../../src/vault/huff/Slots.huff#L45)).
 
 ### The `-d` scheduler
 
@@ -108,7 +108,7 @@ BALLS compiles one file at a time. A macro the file calls but does not define, w
 extern NAME(inlineArgs) stack(in, out) reads(...) writes(...)
 ```
 
-The declarations of `Swap.balls` are at [Swap.balls:76-88](../../src/vault/huff/Swap.balls#L76-L88), for example:
+The declarations of `Swap.balls` are at [Swap.balls:75-89](../../src/vault/huff/Swap.balls#L75-L89), for example:
 
 ```text
 extern REQUIRE(err) stack(1, 0) writes(CONTROL_FLOW)                     // src/libraries/Errors.huff
@@ -123,29 +123,29 @@ The scheduler reorders statements to save stack operations, and these lists are 
 
 - **Checks.** `REQUIRE`, `REVERT_EMPTY_IF` and `LOAD_ADDRESS` write `CONTROL_FLOW`. An `sstore`, `mstore` or `log` cannot move above them, so state is written only after its checks, and checks keep their source order. The port relies on that: the first failing check decides the revert data, and it must be the reference's.
 - **Scratch memory.** The slot helpers declare `writes(MEMORY)`, so they stay ordered against other writes to scratch ([Slots.balls:9-11](../../src/vault/huff/Slots.balls#L9-L11)). The same holds for `_POOL_ID` where `SwapOut.balls` calls it ([SwapOut.balls:106](../../src/vault/huff/SwapOut.balls#L106)).
-- **Pure helpers.** `TERNARY`, `SQRT` and `MIN` declare no effects in `Liquidity.balls` ([Liquidity.balls:36-38](../../src/vault/huff/Liquidity.balls#L36-L38)), so the scheduler may place them anywhere their operands allow.
+- **Pure helpers.** `TERNARY`, `SQRT` and `MIN` declare no effects in `Liquidity.balls` ([Liquidity.balls:38-40](../../src/vault/huff/Liquidity.balls#L38-L40)), so the scheduler may place them anywhere their operands allow.
 
 BALLS has no way to check a declaration against the Huff it describes. A wrong `stack` count or a missing effect gives a schedule built on a false assumption. That is why CLAUDE.md asks to change a macro's stack or effects and every declaration of it together. A `fn` of another file is declared by hand too, with effects written to match its body (`_CREDIT` above).
 
-## Hand-written macros: branches, loops, reverts
+## Branches, loops and reverts in Huff
 
-The Huff that BALLS cannot generate lives in `template.huff` and `src/libraries/`:
+The following control flow lives in `template.huff` and `src/libraries/`.
 
-- **Reverts and checks:** `REQUIRE` and `_REVERT` ([Errors.huff:2-12](../../src/libraries/Errors.huff#L2-L12)), `LOAD_ADDRESS`, `REVERT_EMPTY_IF`, `PANIC_IF`, `BUBBLE_REVERT_UNLESS` ([template.huff:193-234](../../src/vault/huff/template.huff#L193-L234)). Each one is a conditional jump over a revert.
-- **The lock:** `LOCK` and `UNLOCK` in transient storage ([ReentrancyGuard.huff:7-22](../../src/libraries/ReentrancyGuard.huff#L7-L22)), and `CHECK_UNLOCKED` for the pool functions with no external call ([template.huff:248-253](../../src/vault/huff/template.huff#L248-L253)).
-- **`AUTHORIZE`**, `transferFrom`'s permission check, with its three exits ([template.huff:263-279](../../src/vault/huff/template.huff#L263-L279)).
-- **Branches that pick one of two BALLS fns:** `FIRST_OR_NEXT`, `REPAIR_UNLESS`, `CREDIT_EXCESS_IF_ANY`, `TWAP_IF` (liquidity), `FIRST_HOP_CHECKS`, `HOP_BY_DIRECTION`, `SWAP_TWAP_IF` (exact-input swaps) and `HOP_OUT_BY_DIRECTION` (exact-output swaps), between [template.huff:288](../../src/vault/huff/template.huff#L288) and [template.huff:433](../../src/vault/huff/template.huff#L433).
-- **The two loops:** `HOPS` walks an exact-input path from the first pool to the last ([template.huff:358-371](../../src/vault/huff/template.huff#L358-L371)); `HOPS_OUT` walks an exact-output path from the last pool to the first ([template.huff:408-421](../../src/vault/huff/template.huff#L408-L421)).
+- `LOAD_ADDRESS` and `REVERT_EMPTY_IF` send malformed calldata to the dispatcher's empty revert. `CHECK_DEADLINE` and `CHECK_UINT112` branch to shared custom errors. `PANIC_IF` encodes an arithmetic panic and `BUBBLE_REVERT_UNLESS` propagates the callee's revert data. See [Errors.huff:2-12](../../src/libraries/Errors.huff#L2-L12) and [template.huff:189-240](../../src/vault/huff/template.huff#L189-L240).
+- **The lock:** `LOCK` and `UNLOCK` in transient storage ([ReentrancyGuard.huff:12-21](../../src/libraries/ReentrancyGuard.huff#L12-L21)), and `CHECK_UNLOCKED` for the pool functions with no external call ([template.huff:254-257](../../src/vault/huff/template.huff#L254-L257)).
+- **`AUTHORIZE`**, `transferFrom`'s permission check, with its three exits ([template.huff:267-283](../../src/vault/huff/template.huff#L267-L283)).
+- **Branches that pick one of two BALLS fns:** `FIRST_OR_NEXT`, `REPAIR_UNLESS`, `CREDIT_EXCESS_IF_ANY`, `TWAP_IF` (liquidity), `FIRST_HOP_CHECKS`, `HOP_BY_DIRECTION`, `SWAP_TWAP_IF` (exact-input swaps) and `HOP_OUT_BY_DIRECTION` (exact-output swaps), between [template.huff:292](../../src/vault/huff/template.huff#L292) and [template.huff:438](../../src/vault/huff/template.huff#L438).
+- The four exact-input entry points call `HOPS`, which walks the pools in forward order and checks the minimum output. The five exact-output entry points call `HOPS_OUT`, which walks them in reverse and checks the maximum input. Each loop is a Huff `fn` and appears once in the runtime. See [template.huff:361-375](../../src/vault/huff/template.huff#L361-L375) and [template.huff:412-426](../../src/vault/huff/template.huff#L412-L426).
 
 Each macro's comment gives its stack shape and effects, and the `extern` lines in the `.balls` files must match them.
 
 ## Callbacks by name
 
-Most hand-written macros are thin: they compute a condition or a loop exit, and call a BALLS `fn` by its macro name. This works because every macro ends up in one `main.huff`, where Huff resolves names across the whole file. The dependency goes both ways. `_ROUTE`, a BALLS `fn`, calls the hand-written `HOPS` ([Swap.balls:282-285](../../src/vault/huff/Swap.balls#L282-L285)), and `HOPS` calls back into `Swap.balls`:
+BALLS and hand-written Huff can call each other by name because `hnc` compiles the assembled `main.huff` as one file. For example, `SWAP_INTERNAL` calls `HOPS`, which calls back into `Swap.balls` for each hop. See [Swap.balls:292](../../src/vault/huff/Swap.balls#L292).
 
 ```mermaid
 flowchart LR
-    R["_ROUTE (BALLS)"] --> H["HOPS (template.huff)"]
+    R["SWAP_INTERNAL (BALLS)"] --> H["HOPS (template.huff)"]
     H --> S["_HOPS_START (BALLS)"]
     H --> D{"HOP_BY_DIRECTION<br/>tokenIn below tokenOut?"}
     D -- yes --> H01["_HOP_01 (BALLS)"]
@@ -159,7 +159,7 @@ flowchart LR
 
 The full list of callbacks:
 
-| Hand-written macro | Calls these BALLS fns |
+| Huff caller | Calls these BALLS fns |
 |---|---|
 | `HOPS`, `HOP_BY_DIRECTION` | `_HOPS_START`, `_HOP_01`, `_HOP_10`, `_HOP_NEXT` (`Swap.balls`) |
 | `SWAP_TWAP_IF` | `_SWAP_TWAP` (`Swap.balls`) |
@@ -169,7 +169,7 @@ The full list of callbacks:
 | `CREDIT_EXCESS_IF_ANY` | `_CREDIT_EXCESS` (`Liquidity.balls`) |
 | `TWAP_IF` | `_TWAP` (`Liquidity.balls`) |
 
-The name, the arguments and the results of each callback are a contract between the two files ([Swap.balls:30-32](../../src/vault/huff/Swap.balls#L30-L32)). Take `_HOP_NEXT` ([Swap.balls:271-274](../../src/vault/huff/Swap.balls#L271-L274)):
+The name, the arguments and the results of each callback are a contract between the two files ([Swap.balls:29-31](../../src/vault/huff/Swap.balls#L29-L31)). Take `_HOP_NEXT` ([Swap.balls:259-262](../../src/vault/huff/Swap.balls#L259-L262)):
 
 ```text
 fn _HOP_NEXT(amountIn, pos, tokenIn) -> (tokenIn, tokenOut, amountIn, nextPos, tokenOut) {
@@ -178,13 +178,13 @@ fn _HOP_NEXT(amountIn, pos, tokenIn) -> (tokenIn, tokenOut, amountIn, nextPos, t
 }
 ```
 
-It returns five words in the layout `HOPS` expects at the top of its loop ([template.huff:367](../../src/vault/huff/template.huff#L367)). The loop then reads `nextPos` with a fixed `dup3` ([template.huff:366](../../src/vault/huff/template.huff#L366)). If someone reorders the results of `_HOP_NEXT` and does not edit `HOPS`, the loop reads the wrong word. The repository relies on the tests to catch such a mismatch. The commit that last changed this layout, c9f3dca, added `test_threeHopsExactIn` and `test_threeHopsExactOut`, because only a path of three pools runs a hop that starts from what `_HOP_NEXT` or `_HOP_OUT_NEXT` left. Its message says both tests fail with the old `dup` indices.
+It returns five words in the layout `HOPS` expects at the top of its loop ([template.huff:370](../../src/vault/huff/template.huff#L370)). The loop then reads `nextPos` with a fixed `dup3` ([template.huff:369](../../src/vault/huff/template.huff#L369)). If someone reorders the results of `_HOP_NEXT` and does not edit `HOPS`, the loop reads the wrong word. The repository relies on the tests to catch such a mismatch. The commit that last changed this layout, c9f3dca, added `test_threeHopsExactIn` and `test_threeHopsExactOut`, because only a path of three pools runs a hop that starts from what `_HOP_NEXT` or `_HOP_OUT_NEXT` left. Its message says both tests fail with the old `dup` indices.
 
 ## The stack convention
 
 Every stack comment in the port lists the bottom first and the top last: `[a, b, top]`. When BALLS calls a macro `F(x, y, z)`, `x` ends on top, so `F` sees `[z, y, x]`. A `fn`'s first return value is left on top ([template.huff:96-97](../../src/vault/huff/template.huff#L96-L97)).
 
-So the hand-written `HOPS` comment `takes: [last, amount, pos]` describes the BALLS call `HOPS(pos, amount, last)` ([Swap.balls:30-32](../../src/vault/huff/Swap.balls#L30-L32)), which `_ROUTE` writes as `HOPS(firstPos, amountIn, lastPos)` ([Swap.balls:283](../../src/vault/huff/Swap.balls#L283)). A hand-written caller of a BALLS `fn` pushes the last argument first; `AUTHORIZE` does this for the slot helpers ([Slots.balls:26-27](../../src/vault/huff/Slots.balls#L26-L27)).
+So the hand-written `HOPS` comment `takes: [last, amount, pos]` describes the BALLS call `HOPS(pos, amount, last)` ([Swap.balls:29-31](../../src/vault/huff/Swap.balls#L29-L31)), which `SWAP_INTERNAL` writes as `HOPS(firstPos, amountIn, lastPos)` ([Swap.balls:292](../../src/vault/huff/Swap.balls#L292)). A hand-written caller of a BALLS `fn` pushes the last argument first. `AUTHORIZE` does this for the slot helpers ([Slots.balls:26-27](../../src/vault/huff/Slots.balls#L26-L27)).
 
 ## Parameter order changes the SWAP count
 
@@ -194,9 +194,9 @@ Because the scheduler cannot change a `fn`'s entry and exit layouts, the order o
 - **2ab4e6a**, "perf: reorder the parameters of eight BALLS fns". Its message describes an exhaustive search over the parameter orders of every `fn` with two or more parameters that no hand-written macro calls: all permutations, every call site rewritten, scored by runtime size, two passes. It found better orders for eight: `ERC20_TRANSFER`, `_SWAP_UPDATE`, `_MULC`, `_DECODE_PATH`, `_QUOTE`, `_TRANSFER_FROM_CALLER`, `_REMOVE` and `_ADD_PREPARE`. It reports runtime 17,851 to 17,778 bytes, 6 to 27 gas less per swap, and no figure going up.
 - **c9f3dca**, "perf: reorder the loop and TWAP callbacks of the Huff swaps". It searched the `fn`s that hand-written macros call, which the previous search had left out; changing one of them means editing `template.huff` too. `_SWAP_TWAP` became `(id, elapsed, packed)` and `SWAP_TWAP_IF` now tests `elapsed` with `dup2`. `_HOPS_START`, `_HOP_NEXT` and their exact-output twins now return the position above the carried token, and `HOPS` and `HOPS_OUT` read it with `dup3`. It reports runtime 17,778 to 17,754 bytes, and every swap 6 gas cheaper for one hop and 9 for two (3 in the same block).
 
-These figures come from the commit messages and were measured at those commits. The current runtime size, 19,172 bytes, is the one in the "Runtime bytecode (bytes)" row of the table under [README: Solidity and BALLS/Huff, every function](../../README.md#solidity-and-ballshuff-every-function) ([README.md:212](../../README.md#L212)). Current gas figures are in that table; see also [05-gas.md](05-gas.md).
+These figures come from the commit messages and were measured at those commits. The current runtime size, 12,393 bytes, is the one in the "Runtime bytecode (bytes)" row of the table under [README: Solidity and BALLS/Huff, every function](../../README.md#solidity-and-ballshuff-every-function) ([README.md:212](../../README.md#L212)). Current gas figures are in that table; see also [05-gas.md](05-gas.md).
 
-If a hand-written macro calls a `fn`, changing the order of its parameters or results means editing both files, and it changes the SWAP count.
+If hand-written Huff calls a `fn`, changing the order of its parameters or results means editing both files, and it changes the SWAP count.
 
 ## Generated and hand-written files
 
@@ -218,7 +218,7 @@ The cache covers BALLS only. `main.huff` is reassembled and `src/Vault.huff` is 
 
 ## The dispatcher checks
 
-`src/Vault.huff` routes a call in three steps ([Vault.huff:41-58](../../src/Vault.huff#L41-L58)). `swapInternal` is compared first. Every other selector indexes a 64-entry jump table, `VAULT_DISPATCH`, through the hash `((sig * 337) >> 25) & 63` ([Vault.huff:62-71](../../src/Vault.huff#L62-L71), [Vault.huff:81-87](../../src/Vault.huff#L81-L87)). Every target re-checks the full selector, with `callvalue` folded in through `SEL_NONPAYABLE` ([Vault.huff:74-76](../../src/Vault.huff#L74-L76)); `depositETH`, the only payable function, compares the selector alone ([Vault.huff:136-139](../../src/Vault.huff#L136-L139)).
+`src/Vault.huff` routes a call in three steps ([Vault.huff:41-58](../../src/Vault.huff#L41-L58)). `swapInternal` is compared first. Every other selector indexes a 64-entry jump table, `VAULT_DISPATCH`, through the hash `((sig * 337) >> 25) & 63` ([Vault.huff:62-71](../../src/Vault.huff#L62-L71), [Vault.huff:81-87](../../src/Vault.huff#L81-L87)). Every target re-checks the full selector, with `callvalue` folded in through `SEL_NONPAYABLE` ([Vault.huff:74-76](../../src/Vault.huff#L74-L76)); `depositETH`, the only payable function, compares the selector alone ([Vault.huff:151-154](../../src/Vault.huff#L151-L154)).
 
 The hash is perfect only for this set of selectors, and the table and labels are written by hand. A mistake there would not fail to compile: a wrong label sends a selector to the wrong body or to `not_found`. So after compiling, `build.sh` checks the table against the `#define function` list ([build.sh:54-76](../../build.sh#L54-L76)). For every function but `swapInternal`, it computes the selector with `cast sig` and the bucket with the same hash, and fails when:
 
